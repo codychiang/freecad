@@ -1,0 +1,263 @@
+import * as T from 'three';
+import { OrbitControls } from '../vendor/three/OrbitControls.js';
+import { TransformControls } from '../vendor/three/TransformControls.js';
+import { RoomEnvironment } from '../vendor/three/RoomEnvironment.js';
+import { LineSegments2 } from '../vendor/three/lines/LineSegments2.js';
+import { LineSegmentsGeometry } from '../vendor/three/lines/LineSegmentsGeometry.js';
+import { LineMaterial } from '../vendor/three/lines/LineMaterial.js';
+import { MATERIALS } from './schema.js';
+export { T };
+
+const dec = (s, C) => { const b = atob(s), u = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i); return new C(u.buffer); };
+const cache = new Map();
+/** 由網格雜湊取得幾何（含面/邊範圍）。 */
+export async function getMesh(h) {
+  if (cache.has(h)) { const v = cache.get(h); cache.delete(h); cache.set(h, v); return v; }
+  const p = (async () => {
+    const r = await fetch('api/mesh/' + h);
+    if (!r.ok) throw new Error('網格載入失敗');
+    const d = await r.json(), g = new T.BufferGeometry();
+    g.setAttribute('position', new T.BufferAttribute(dec(d.pos, Float32Array), 3));
+    g.setAttribute('normal', new T.BufferAttribute(dec(d.nor, Float32Array), 3));
+    g.setIndex(new T.BufferAttribute(dec(d.idx, Uint32Array), 1));
+    let o = 0; for (const f of d.faces) { f.o = o; o += f.n; }
+    const ep = dec(d.epos, Float32Array), seg = []; let v = 0, s = 0;
+    for (const e of d.edges) {
+      e.o = s;
+      for (let i = 0; i < e.n - 1; i++) for (let k = 0; k < 6; k++) seg.push(ep[(v + i) * 3 + k]);
+      e.segs = Math.max(0, e.n - 1); s += e.segs; v += e.n;
+    }
+    const eg = new T.BufferGeometry();
+    eg.setAttribute('position', new T.BufferAttribute(new Float32Array(seg), 3));
+    if (d.faces.length) g.computeBoundingSphere();
+    if (seg.length) eg.computeBoundingSphere();
+    return { h, g, eg, faces: d.faces, edges: d.edges, bbox: d.bbox, volume: d.volume, area: d.area, center: d.center };
+  })();
+  cache.set(h, p);
+  p.catch(() => cache.delete(h));
+  if (cache.size > 500) cache.delete(cache.keys().next().value);
+  return p;
+}
+const find = (arr, i, len) => { let a = 0, b = arr.length - 1; while (a < b) { const m = (a + b + 1) >> 1; if (arr[m].o <= i) a = m; else b = m - 1; } while (a > 0 && !arr[a][len]) a--; return a; };
+
+export function makeEnv(renderer) { const p = new T.PMREMGenerator(renderer); const t = p.fromScene(new RoomEnvironment(), 0.04).texture; p.dispose(); return t; }
+export function material(color, mat, extra = {}) {
+  const m = MATERIALS[mat || ''] || MATERIALS[''];
+  const c = new T.Color(color || '#9aa7b8'), hsl = {};
+  c.getHSL(hsl);
+  const grey = !mat && hsl.s < 0.16 && hsl.l > 0.62;
+  return new T.MeshStandardMaterial({ color: c, metalness: grey ? 0.6 : m.m, roughness: grey ? 0.38 : m.r, side: T.DoubleSide, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1, ...extra });
+}
+export function lights(scene) {
+  const k = new T.DirectionalLight(0xffffff, 1.6); k.position.set(4, -6, 9);
+  const f = new T.DirectionalLight(0xdfe8ff, 0.5); f.position.set(-6, 3, 2);
+  scene.add(k, f, new T.HemisphereLight(0xffffff, 0x8a8f98, 0.5));
+}
+
+const GRID_V = 'varying vec3 w;void main(){vec4 p=modelMatrix*vec4(position,1.);w=p.xyz;gl_Position=projectionMatrix*viewMatrix*p;}';
+const GRID_F = `varying vec3 w;uniform float s,r;uniform vec2 c;uniform vec3 col;
+float g(float k){vec2 q=w.xy/k;vec2 d=fwidth(q);vec2 a=abs(fract(q-.5)-.5)/d;float m=1.-min(min(a.x,a.y),1.);return m*(1.-smoothstep(.25,.6,max(d.x,d.y)));}
+void main(){float f=1.-smoothstep(.3,1.,distance(w.xy,c)/r);float a=max(g(s)*.22,g(s*10.)*.5)*f;
+vec3 k=col;vec2 d=fwidth(w.xy);if(abs(w.y)<d.y*.8){k=vec3(.9,.35,.33);a=.75*f;}else if(abs(w.x)<d.x*.8){k=vec3(.35,.7,.4);a=.75*f;}
+if(a<.01)discard;gl_FragColor=vec4(k,a);}`;
+
+export class Viewport {
+  constructor(el, cb) {
+    this.el = el; this.cb = cb; this.items = []; this.mode = 'shaded'; this.showEdges = true; this.pick = null; this.clip = null;
+    const r = this.renderer = new T.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true });
+    r.setPixelRatio(Math.min(devicePixelRatio, 2)); r.toneMapping = T.NeutralToneMapping; r.localClippingEnabled = true;
+    el.append(r.domElement); r.domElement.tabIndex = 0; r.domElement.setAttribute('aria-label', '3D 視圖');
+    const s = this.scene = new T.Scene(); s.environment = makeEnv(r); s.environmentIntensity = 0.75; lights(s);
+    this.persp = new T.PerspectiveCamera(35, 1, 0.1, 1e5); this.ortho = new T.OrthographicCamera(-1, 1, 1, -1, -1e5, 1e5);
+    for (const c of [this.persp, this.ortho]) { c.up.set(0, 0, 1); c.position.set(120, -150, 100); }
+    this.cam = this.persp;
+    const o = this.orbit = new OrbitControls(this.cam, r.domElement);
+    o.mouseButtons = { LEFT: T.MOUSE.ROTATE, MIDDLE: T.MOUSE.ROTATE, RIGHT: T.MOUSE.PAN }; o.zoomToCursor = true; o.rotateSpeed = 0.9; o.zoomSpeed = 1.4;
+    o.addEventListener('change', () => this.draw());
+    this.grid = new T.Mesh(new T.PlaneGeometry(1, 1), new T.ShaderMaterial({ vertexShader: GRID_V, fragmentShader: GRID_F, transparent: true, depthWrite: false, side: T.DoubleSide, uniforms: { s: { value: 1 }, r: { value: 100 }, c: { value: new T.Vector2() }, col: { value: new T.Color('#8b95a3') } } }));
+    this.grid.renderOrder = -1; s.add(this.grid);
+    this.root = new T.Group(); this.hi = new T.Group(); this.ann = new T.Group(); s.add(this.root, this.hi, this.ann);
+    this.proxy = new T.Object3D(); s.add(this.proxy);
+    const g = this.gizmo = new TransformControls(this.cam, r.domElement); g.setSize(0.85); s.add(g.getHelper()); g.enabled = false; g.getHelper().visible = false;
+    g.addEventListener('dragging-changed', e => { o.enabled = !e.value; if (e.value) this.gz0 = this.proxy.matrixWorld.clone(); else { this.justDragged = true; this.cb.gizmoEnd?.(this.proxy); } });
+    g.addEventListener('objectChange', () => { this.proxy.updateMatrixWorld(); this.moveLive(); });
+    g.addEventListener('change', () => this.draw());
+    new ResizeObserver(() => this.resize()).observe(el);
+    let down = null;
+    const c = r.domElement;
+    c.addEventListener('pointerdown', e => { c.focus({ preventScroll: true }); down = [e.clientX, e.clientY, e.button]; this.justDragged = false; });
+    c.addEventListener('pointerup', e => {
+      if (!down || this.justDragged || e.button !== 0 || down[2] !== 0 || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 4) return;
+      this.cb.click?.(this.hit(e), e);
+    });
+    c.addEventListener('dblclick', e => this.cb.dbl?.(this.hit(e), e));
+    c.addEventListener('contextmenu', e => { e.preventDefault(); if (down && Math.hypot(e.clientX - down[0], e.clientY - down[1]) < 4) this.cb.context?.(this.hit(e), e); });
+    let raf = 0;
+    c.addEventListener('pointermove', e => { if (e.buttons || raf) return; raf = requestAnimationFrame(() => { raf = 0; if (!g.dragging) this.hover(this.hit(e)); }); });
+    c.addEventListener('pointerleave', () => this.hover(null));
+    this.resize();
+  }
+  resize() {
+    const w = this.el.clientWidth || 1, h = this.el.clientHeight || 1;
+    this.renderer.setSize(w, h); this.persp.aspect = w / h; this.persp.updateProjectionMatrix();
+    this.syncOrtho(); this.draw();
+  }
+  syncOrtho() {
+    const d = this.cam.position.distanceTo(this.orbit.target), hh = this.cam === this.ortho ? this.ortho.top : d * Math.tan(this.persp.fov * Math.PI / 360), a = this.persp.aspect;
+    Object.assign(this.ortho, { top: hh, bottom: -hh, left: -hh * a, right: hh * a }); this.ortho.updateProjectionMatrix();
+  }
+  setOrtho(on) {
+    const from = this.cam, to = on ? this.ortho : this.persp; if (from === to) return;
+    if (on) { this.syncOrtho(); this.ortho.zoom = 1; to.position.copy(from.position); }
+    else { const d = this.ortho.top / this.ortho.zoom / Math.tan(this.persp.fov * Math.PI / 360); to.position.copy(this.orbit.target).add(from.position.clone().sub(this.orbit.target).setLength(d)); }
+    to.updateProjectionMatrix(); this.cam = this.orbit.object = this.gizmo.camera = to; this.orbit.update(); this.draw();
+  }
+  draw() { if (!this.raf) this.raf = requestAnimationFrame(() => { this.raf = 0; this.render(); }); }
+  render() {
+    const d = this.pxSize() * 60, k = 10 ** Math.floor(Math.log10(d)), t = this.orbit.target, u = this.grid.material.uniforms;
+    const R = Math.max(this.pxSize() * 3500, (this.radius || 50) * 6);
+    u.s.value = Math.max(k, 1); u.r.value = R; u.c.value.set(t.x, t.y); this.grid.scale.set(R * 2, R * 2, 1); this.grid.position.set(t.x, t.y, -0.01);
+    if (this.cam === this.persp) { const q = this.cam.position.distanceTo(t); this.persp.near = Math.max(q / 500, 0.01); this.persp.far = q * 60 + (this.radius || 0) * 20; this.persp.updateProjectionMatrix(); }
+    this.renderer.render(this.scene, this.cam); this.cb.camera?.(this.cam);
+  }
+  /** 目標點處一個像素對應的長度 */
+  pxSize(at) {
+    const h = this.el.clientHeight || 1;
+    if (this.cam === this.ortho) return 2 * this.ortho.top / this.ortho.zoom / h;
+    return 2 * this.cam.position.distanceTo(at || this.orbit.target) * Math.tan(this.persp.fov * Math.PI / 360) / h;
+  }
+
+  /** items: [{id, h, m, color, mat, ghost, kind}] */
+  async setItems(items) {
+    const my = this.ver = (this.ver || 0) + 1;
+    const ms = await Promise.all(items.map(i => getMesh(i.h)));
+    if (my !== this.ver) return false;
+    for (const o of [...this.root.children]) { o.traverse(c => c.material?.dispose()); this.root.remove(o); }
+    this.items = items.map((it, i) => {
+      const d = ms[i], g = new T.Group(); g.matrixAutoUpdate = false; g.matrix.copy(it.m);
+      const x = { ...it, d, g };
+      if (d.faces.length) { x.mesh = new T.Mesh(d.g, material(it.color, it.mat)); x.mesh.userData.item = x; g.add(x.mesh); x.cap = new T.Mesh(d.g, new T.MeshBasicMaterial({ color: new T.Color(it.color || '#9aa7b8').lerp(new T.Color('#e07a2a'), 0.45), side: T.BackSide })); x.cap.visible = false; g.add(x.cap); }
+      if (d.eg.attributes.position.count) { x.line = new T.LineSegments(d.eg, new T.LineBasicMaterial({ color: it.kind === 'sketch' ? 0xf08c2e : 0x15181c, transparent: true, opacity: it.kind === 'sketch' ? 1 : 0.6 })); x.line.userData.item = x; g.add(x.line); }
+      this.root.add(g); return x;
+    });
+    this.root.updateMatrixWorld(true);
+    const b = this.box(); this.radius = b.isEmpty() ? 50 : b.getSize(new T.Vector3()).length() / 2;
+    this.hover(null); this.style(); return true;
+  }
+  style() {
+    this.grid.material.uniforms.col.value.set(document.documentElement.dataset.theme === 'light' ? '#a3adba' : '#8b95a3');
+    for (const x of this.items) {
+      if (x.mesh) {
+        const m = x.mesh.material, ghost = x.ghost, xr = this.mode === 'xray' || ghost;
+        m.transparent = xr; m.opacity = ghost ? 0.28 : xr ? 0.35 : 1; m.depthWrite = !xr; x.mesh.visible = this.mode !== 'wire' || ghost;
+        if (ghost) m.color.set('#f08c2e');
+        const cl = this.clip ? [this.clip] : null;
+        m.clippingPlanes = cl; m.side = this.clip && !xr ? T.FrontSide : T.DoubleSide; x.cap.material.clippingPlanes = cl; x.cap.visible = !!this.clip && !xr && this.mode !== 'wire'; m.needsUpdate = true;
+      }
+      if (x.line) { x.line.visible = this.showEdges || this.mode === 'wire' || x.kind === 'sketch'; x.line.material.clippingPlanes = this.clip && x.kind !== 'sketch' ? [this.clip] : null; if (this.mode === 'wire' && x.kind !== 'sketch') { x.line.material.color.set(getComputedStyle(document.documentElement).getPropertyValue('--mute').trim()); x.line.material.opacity = 1; } else if (x.kind !== 'sketch') { x.line.material.color.set(0x15181c); x.line.material.opacity = 0.6; } }
+    }
+    this.draw();
+  }
+  box(ids) {
+    const b = new T.Box3();
+    for (const x of this.items) if ((!ids || ids.includes(x.id)) && x.d.bbox) { const q = new T.Box3(new T.Vector3(...x.d.bbox[0]), new T.Vector3(...x.d.bbox[1])); b.union(q.applyMatrix4(x.g.matrixWorld)); }
+    return b;
+  }
+  fit(ids, dir, instant) {
+    let b = this.box(ids); if (b.isEmpty()) b = new T.Box3(new T.Vector3(-40, -40, 0), new T.Vector3(40, 40, 30));
+    const c = b.getCenter(new T.Vector3()), r = Math.max(b.getSize(new T.Vector3()).length() / 2, 0.5);
+    this.look(c, r, dir || this.cam.position.clone().sub(this.orbit.target), instant);
+  }
+  look(c, r, dir, instant) {
+    const a = Math.min(1, this.persp.aspect), d = r / Math.sin(this.persp.fov * Math.PI / 360) / a * 1.06;
+    const p1 = c.clone().add(dir.clone().normalize().multiplyScalar(d)), p0 = this.cam.position.clone(), t0 = this.orbit.target.clone(), h0 = this.ortho.top / this.ortho.zoom, h1 = d * Math.tan(this.persp.fov * Math.PI / 360);
+    const v0 = p0.clone().sub(t0), v1 = p1.clone().sub(c), n0 = v0.clone().normalize(), q = new T.Quaternion().setFromUnitVectors(n0, v1.clone().normalize());
+    const st = performance.now(), dur = instant || matchMedia('(prefers-reduced-motion:reduce)').matches ? 0 : 320;
+    const step = () => {
+      const k = dur ? Math.min(1, (performance.now() - st) / dur) : 1, e = 1 - (1 - k) ** 3;
+      this.orbit.target.lerpVectors(t0, c, e);
+      const v = k < 1 ? n0.clone().applyQuaternion(new T.Quaternion().slerp(q, e)).multiplyScalar(v0.length() + (v1.length() - v0.length()) * e) : v1;
+      this.cam.position.copy(this.orbit.target).add(v);
+      if (this.cam === this.ortho) { this.ortho.top = h0 + (h1 - h0) * e; this.ortho.zoom = 1; this.syncOrtho(); }
+      this.orbit.update(); this.draw(); if (k < 1) requestAnimationFrame(step);
+    };
+    step();
+  }
+  view(dir) { const v = new T.Vector3(...dir); if (!v.x && !v.y) v.y = -1e-4 * Math.sign(v.z || 1); this.look(this.box().isEmpty() ? new T.Vector3() : this.box().getCenter(new T.Vector3()), this.radius || 50, v); }
+
+  ray(e) {
+    const r = this.renderer.domElement.getBoundingClientRect(), rc = new T.Raycaster();
+    rc.setFromCamera(new T.Vector2((e.clientX - r.left) / r.width * 2 - 1, -(e.clientY - r.top) / r.height * 2 + 1), this.cam); return rc;
+  }
+  /** 回傳 {item, kind:'face'|'edge', i, point} */
+  hit(e) {
+    const rc = this.ray(e), want = this.pick?.kind, only = this.pick?.id;
+    const its = this.items.filter(x => !only || x.id === only), ok = h => !this.clip || this.clip.distanceToPoint(h.point) >= -1e-6;
+    const fh = rc.intersectObjects(its.filter(x => x.mesh?.visible && (!x.ghost || only)).map(x => x.mesh), false).find(ok);
+    if (want !== 'face') {
+      const px = this.pxSize(fh?.point); rc.params.Line.threshold = px * (want === 'edge' ? 9 : 5);
+      const lim = (fh ? fh.distance : Infinity) + px * 12;
+      const lh = rc.intersectObjects(its.filter(x => x.line?.visible && (!x.ghost || only)).map(x => x.line), false).filter(h => ok(h) && h.distance <= lim);
+      // 取離游標最近的邊
+      lh.sort((a, b) => rc.ray.distanceSqToPoint(a.point) - rc.ray.distanceSqToPoint(b.point));
+      if (lh[0]) { const it = lh[0].object.userData.item; return { item: it, kind: 'edge', i: find(it.d.edges, lh[0].index / 2, 'segs'), point: lh[0].point }; }
+      if (want === 'edge') return null;
+    }
+    if (!fh) return null;
+    const it = fh.object.userData.item;
+    return { item: it, kind: 'face', i: find(it.d.faces, fh.faceIndex * 3, 'n'), point: fh.point };
+  }
+  subMesh(x, kind, i, color, opacity = 0.55, width = 4) {
+    const m = x.g.matrixWorld;
+    if (kind === 'edge') {
+      const e = x.d.edges[i], a = x.d.eg.attributes.position.array.slice(e.o * 6, (e.o + e.segs) * 6); if (!a.length) return new T.Group();
+      const lm = new LineMaterial({ color, linewidth: width, depthTest: false, transparent: true }); lm.resolution.set(this.el.clientWidth, this.el.clientHeight);
+      const l = new LineSegments2(new LineSegmentsGeometry().setPositions(a), lm); l.matrixAutoUpdate = false; l.matrix.copy(m); l.renderOrder = 5; return l;
+    }
+    const g = new T.BufferGeometry(); g.setAttribute('position', x.d.g.attributes.position); g.setIndex(x.d.g.index); if (kind === 'face') g.setDrawRange(x.d.faces[i].o, x.d.faces[i].n);
+    const o = new T.Mesh(g, new T.MeshBasicMaterial({ color, transparent: true, opacity, side: T.DoubleSide, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1, clippingPlanes: this.clip ? [this.clip] : null }));
+    o.matrixAutoUpdate = false; o.matrix.copy(m); o.renderOrder = 4; return o;
+  }
+  /** sels: [{id, sub}]；sub 以 h+i 對應 */
+  highlight(sels) {
+    this.sels = sels; this.hi.traverse(o => { o.material?.dispose?.(); }); this.hi.clear();
+    for (const s of sels) {
+      for (const x of this.items) if (x.id === s.id && x.mesh && !s.only) {
+        this.hi.add(this.subMesh(x, 'body', 0, 0xf08c2e, 0.09));
+        if (x.line) { const l = new T.LineSegments(x.d.eg, new T.LineBasicMaterial({ color: 0xff9a3c, clippingPlanes: this.clip ? [this.clip] : null })); l.matrixAutoUpdate = false; l.matrix.copy(x.g.matrixWorld); l.renderOrder = 4; this.hi.add(l); }
+      }
+      else if (x.id === s.id && x.kind === 'sketch') x.d.edges.forEach((_, i) => this.hi.add(this.subMesh(x, 'edge', i, 0xffc27d, 1, 3)));
+      if (s.sub) { const x = this.items.find(q => q.id === s.id && q.h === s.sub.h) || null; if (x) this.hi.add(this.subMesh(x, s.sub.kind, s.sub.i, 0xff9d3c, 0.6)); }
+    }
+    this.draw();
+  }
+  hover(h) {
+    const k = h ? h.item.id + h.item.h + h.kind + h.i : ''; if (k === this.hoverKey) return; this.hoverKey = k;
+    if (this.hovered) { this.scene.remove(this.hovered); this.hovered.material?.dispose?.(); this.hovered = null; }
+    if (h && h.item.kind !== 'sketch') { this.hovered = this.subMesh(h.item, h.kind, h.i, 0x6fb6ff, 0.32, 3); this.scene.add(this.hovered); }
+    this.renderer.domElement.style.cursor = h ? 'pointer' : ''; this.cb.hover?.(h); this.draw();
+  }
+  setGizmo(mode, matrix, ids) {
+    this.gz = mode ? ids : null; const g = this.gizmo;
+    if (!mode) { g.detach(); g.enabled = false; g.getHelper().visible = false; this.draw(); return; }
+    if (g.dragging) return;
+    matrix.decompose(this.proxy.position, this.proxy.quaternion, this.proxy.scale); this.proxy.scale.set(1, 1, 1); this.proxy.updateMatrixWorld(true);
+    g.setMode(mode); g.setSpace('world'); g.setTranslationSnap(null); g.setRotationSnap(Math.PI / 36); g.attach(this.proxy); g.enabled = true; g.getHelper().visible = true; this.draw();
+  }
+  moveLive() {
+    if (!this.gz0) return; const d = this.proxy.matrixWorld.clone().multiply(this.gz0.clone().invert());
+    for (const x of this.items) if (this.gz?.includes(x.id)) { x.g.matrix.copy(d.clone().multiply(x.m)); }
+    this.root.updateMatrixWorld(true); this.highlight(this.sels || []);
+  }
+  annotate(objs) { this.ann.clear(); objs.forEach(o => this.ann.add(o)); this.draw(); }
+  line(a, b, color = 0xf08c2e) {
+    const l = new LineSegments2(new LineSegmentsGeometry().setPositions([...a, ...b]), new LineMaterial({ color, linewidth: 2.5, depthTest: false, transparent: true })); l.material.resolution.set(this.el.clientWidth, this.el.clientHeight); l.renderOrder = 9; return l;
+  }
+  shot(w = 480, h = 320) {
+    const hid = [this.grid, this.hi, this.ann, this.gizmo.getHelper()], vis = hid.map(o => o.visible); hid.forEach(o => o.visible = false); if (this.hovered) this.hovered.visible = false;
+    const cam = this.persp.clone(), b = this.box(), c = b.isEmpty() ? new T.Vector3() : b.getCenter(new T.Vector3()), r = b.isEmpty() ? 40 : b.getSize(new T.Vector3()).length() / 2;
+    cam.aspect = w / h; const d = r / Math.sin(cam.fov * Math.PI / 360) * 1.0, dir = this.cam.position.clone().sub(this.orbit.target).normalize(); cam.position.copy(c).add(dir.multiplyScalar(d)); cam.near = d / 100; cam.far = d * 10; cam.lookAt(c); cam.updateProjectionMatrix();
+    const R = this.renderer, pr = R.getPixelRatio(); R.setPixelRatio(1); R.setSize(w, h, false); R.render(this.scene, cam);
+    const url = R.domElement.toDataURL('image/webp', 0.85); R.setPixelRatio(pr); hid.forEach((o, i) => o.visible = vis[i]); if (this.hovered) this.hovered.visible = true; this.resize(); this.render(); return url;
+  }
+}

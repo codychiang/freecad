@@ -1,0 +1,7 @@
+build123d
+fastapi
+uvicorn
+numpy
+python-multipart
+bpy==5.2.6
+pywebview

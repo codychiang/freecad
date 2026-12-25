@@ -1,0 +1,9 @@
+.venv/
+.tools/
+.cache/
+build/
+dist/
+exports/
+projects/
+__pycache__/
+*.spec
