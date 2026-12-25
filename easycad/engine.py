@@ -334,6 +334,10 @@ class Evaluator:
         color = color or node.get("color")
         if node["type"] == "group":
             return [q for c in node.get("in", []) for q in self.parts(c, loc, color)]
+        if (node.get("motion") or {}).get("kind") == "planet" and not v.parts:  # 每個實體各自自轉，需分開
+            solids = v.local.solids()
+            if len(solids) > 1:
+                return [(f"{v.hash}-s{i}", s, loc, color, f"{node.get('name', nid)} {i + 1}") for i, s in enumerate(solids)]
         if v.parts:
             name = node.get("name", nid)
             return [(f"{v.hash}-{i}", s, loc, color or c, f"{name} {i + 1}" if len(v.parts) > 1 else name)

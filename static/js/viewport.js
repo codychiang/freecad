@@ -208,15 +208,15 @@ export class Viewport {
     return { item: it, kind: 'face', i: find(it.d.faces, fh.faceIndex * 3, 'n'), point: fh.point };
   }
   subMesh(x, kind, i, color, opacity = 0.55, width = 4) {
-    const m = x.g.matrixWorld;
+    const m = x.g.matrix; // 共用同一矩陣，運動時標示會跟著走
     if (kind === 'edge') {
       const e = x.d.edges[i], a = x.d.eg.attributes.position.array.slice(e.o * 6, (e.o + e.segs) * 6); if (!a.length) return new T.Group();
       const lm = new LineMaterial({ color, linewidth: width, depthTest: false, transparent: true }); lm.resolution.set(this.el.clientWidth, this.el.clientHeight);
-      const l = new LineSegments2(new LineSegmentsGeometry().setPositions(a), lm); l.matrixAutoUpdate = false; l.matrix.copy(m); l.renderOrder = 5; return l;
+      const l = new LineSegments2(new LineSegmentsGeometry().setPositions(a), lm); l.matrixAutoUpdate = false; l.matrix = m; l.renderOrder = 5; return l;
     }
     const g = new T.BufferGeometry(); g.setAttribute('position', x.d.g.attributes.position); g.setIndex(x.d.g.index); if (kind === 'face') g.setDrawRange(x.d.faces[i].o, x.d.faces[i].n);
     const o = new T.Mesh(g, new T.MeshBasicMaterial({ color, transparent: true, opacity, side: T.DoubleSide, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1, clippingPlanes: this.clip ? [this.clip] : null }));
-    o.matrixAutoUpdate = false; o.matrix.copy(m); o.renderOrder = 4; return o;
+    o.matrixAutoUpdate = false; o.matrix = m; o.renderOrder = 4; return o;
   }
   /** sels: [{id, sub}]；sub 以 h+i 對應 */
   highlight(sels) {
@@ -224,7 +224,7 @@ export class Viewport {
     for (const s of sels) {
       for (const x of this.items) if (x.id === s.id && x.mesh && !s.only) {
         this.hi.add(this.subMesh(x, 'body', 0, 0xf08c2e, 0.09));
-        if (x.line) { const l = new T.LineSegments(x.d.eg, new T.LineBasicMaterial({ color: 0xff9a3c, clippingPlanes: this.clip ? [this.clip] : null })); l.matrixAutoUpdate = false; l.matrix.copy(x.g.matrixWorld); l.renderOrder = 4; this.hi.add(l); }
+        if (x.line) { const l = new T.LineSegments(x.d.eg, new T.LineBasicMaterial({ color: 0xff9a3c, clippingPlanes: this.clip ? [this.clip] : null })); l.matrixAutoUpdate = false; l.matrix = x.g.matrix; l.renderOrder = 4; this.hi.add(l); }
       }
       else if (x.id === s.id && x.kind === 'sketch') x.d.edges.forEach((_, i) => this.hi.add(this.subMesh(x, 'edge', i, 0xffc27d, 1, 3)));
       if (s.sub) { const x = this.items.find(q => q.id === s.id && q.h === s.sub.h) || null; if (x) this.hi.add(this.subMesh(x, s.sub.kind, s.sub.i, 0xff9d3c, 0.6)); }
@@ -248,6 +248,11 @@ export class Viewport {
     if (!this.gz0) return; const d = this.proxy.matrixWorld.clone().multiply(this.gz0.clone().invert());
     for (const x of this.items) if (this.gz?.includes(x.id)) { x.g.matrix.copy(d.clone().multiply(x.m)); }
     this.root.updateMatrixWorld(true); this.highlight(this.sels || []);
+  }
+  /** 運動姿態：fn(item) 回傳附加的世界變換，或 null 表示原位 */
+  pose(fn) {
+    for (const x of this.items) { const m = fn(x); m ? x.g.matrix.multiplyMatrices(m, x.m) : x.g.matrix.copy(x.m); x.g.matrixWorldNeedsUpdate = true; }
+    this.root.updateMatrixWorld(true); for (const o of [...this.hi.children, this.hovered]) if (o) o.matrixWorldNeedsUpdate = true; this.draw();
   }
   annotate(objs) { this.ann.clear(); objs.forEach(o => this.ann.add(o)); this.draw(); }
   line(a, b, color = 0xf08c2e) {

@@ -24,6 +24,13 @@
 4. 從**零件庫**加入標準件，用**貼附**對齊到平面或圓孔。
 5. 右上角**輸出**：3MF、Blender、STEP、STL、glTF、OBJ。
 
+## 讓零件動起來
+
+1. 選取一個頂層實體，在右側**運動**選「旋轉」「公轉＋自轉」或「往復滑動」，設定軸向、軸心與轉速比。
+2. 按畫面下方的播放鍵或空白鍵。拖曳滑桿可停在任意角度，關閉播放列會回到原位。
+
+轉速比以主動件轉 1 圈為準，可用算式，例如齒輪對填 `-主動齒數/從動齒數`。這是依設定比例播放，不會計算碰撞或受力。輸出 `.blend` 時會一併寫入動畫。範例 2 已設定完成。
+
 所有數值欄都可輸入算式和左下角的設計變數，例如 `寬度/2 + 5`、`cos(30)*中心距`。按介面右上角的 `?` 看快捷鍵。
 
 ## 注意
@@ -37,7 +44,8 @@
 ```
 easycad\engine.py      特徵運算        easycad\library.py   零件庫（新增零件加一個 @part 函式即可）
 easycad\sketch.py      約束求解        easycad\meshio.py    網格與匯出格式
-easycad\server.py      本機 API        static\js\           前端
+easycad\motion.py      運動設定        easycad\server.py    本機 API
+static\js\             前端
 ```
 
 測試：`.venv\Scripts\python -X utf8 tests\test_core.py`、`tests\check_library.py`、`tests\ui_flow.py`（需安裝 `requirements-dev.txt` 與 Chrome）。

@@ -9,7 +9,7 @@ from pathlib import Path
 import build123d as bd
 import numpy as np
 
-from . import meshio
+from . import meshio, motion
 from .engine import FeatureError
 from .paths import FROZEN, RES
 
@@ -29,15 +29,17 @@ def collect(ev, ids=None):
     used = ev.consumed()
     if not ids:
         ids = [n for n, d in ev.nodes.items() if n not in used and d.get("visible", True)]
-    out = []
+    out, (motions, _, _) = [], motion.collect(ev)
     for nid in ids:
         if nid not in ev.nodes or ev.nodes[nid]["type"] == "sketch":
             continue
         if nid in ev.errors:
             raise FeatureError(f"「{ev.nodes[nid].get('name', nid)}」有錯誤，請先修正再輸出")
         mat = ev.nodes[nid].get("material") or ""
-        for h, s, loc, color, name in ev.parts(nid):
-            out.append({"shape": s.moved(loc), "name": name, "color": (color or "#9aa7b8").lower(), "material": mat})
+        mo = motions.get(nid)
+        for k, (h, s, loc, color, name) in enumerate(ev.parts(nid)):
+            out.append({"shape": s.moved(loc), "name": name, "color": (color or "#9aa7b8").lower(), "material": mat,
+                        "motion": mo and {**{q: v for q, v in mo.items() if q != "pivots"}, "pivot": mo["pivots"][k] if "pivots" in mo else mo["c"]}})
     if not out:
         raise FeatureError("沒有可輸出的實體")
     seen = {}
@@ -71,7 +73,7 @@ def export(ev, fmt, path: Path, ids=None, quality="fine", title="EasyCAD", rende
     meshes = []
     for p in parts:
         v, t, n = meshio.solid_mesh(p["shape"], quality)
-        meshes.append({"v": v, "t": t, "n": n, "name": p["name"], "color": p["color"], "material": p["material"]})
+        meshes.append({"v": v, "t": t, "n": n, "name": p["name"], "color": p["color"], "material": p["material"], "motion": p["motion"]})
     if fmt == "stl":
         meshio.write_stl(meshes, path)
     elif fmt == "obj":
@@ -92,7 +94,8 @@ def write_blend(meshes, path, title, render=None):
         np.savez(d / "mesh.npz", **arrays)
         out = d / "out.blend"
         job = {"npz": str(d / "mesh.npz"), "out": str(out), "title": title, "render": str(render) if render else None,
-               "meshes": [{"name": m["name"], "color": m["color"], "alpha": 1.0,
+               "turns": motion.period([m["motion"] for m in meshes if m["motion"]]) or 10,
+               "meshes": [{"name": m["name"], "motion": m["motion"], "color": m["color"], "alpha": 1.0,
                            "metal": m["material"] in METALS or (not m["material"] and _greyish(m["color"])),
                            "material": f"{m['material'] or 'mat'} {m['color']}"} for m in meshes]}
         (d / "job.json").write_text(json.dumps(job, ensure_ascii=False), encoding="utf-8")

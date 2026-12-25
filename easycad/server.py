@@ -11,7 +11,7 @@ from fastapi import FastAPI, File, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import __version__, exporter, library, meshio, sketch
+from . import __version__, exporter, library, meshio, motion, sketch
 from .engine import BLOBS, LOCK, LRU, Evaluator, FeatureError, describe_edge, describe_face, load_blob, match_ref
 from .expr import ExprError, resolve_params
 from .paths import EXAMPLES, EXPORTS, PROJECTS, STATIC
@@ -76,7 +76,10 @@ def rebuild(body: dict):
                 for h, s, loc, color, name in ev.parts(nid):
                     SHAPES.put(h, s)
                     r["parts"].append({"h": h, "m": matrix(loc), "c": color})
-    return {"nodes": out, "params": ev.env, "paramErrors": ev.param_errors, "ms": round((time.perf_counter() - t0) * 1000)}
+        motions, errs, turns = motion.collect(ev)
+        for nid, e in errs.items():
+            out[nid]["motionError"] = e
+    return {"nodes": out, "motion": motions, "turns": turns, "params": ev.env, "paramErrors": ev.param_errors, "ms": round((time.perf_counter() - t0) * 1000)}
 
 
 @app.get("/api/mesh/{h}")

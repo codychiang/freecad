@@ -155,6 +155,59 @@ def test_blend():
         r = subprocess.run([sys.executable, "-X", "utf8", "-c", code], capture_output=True, text=True, encoding="utf8")
         assert "N 4 [40.0, 30.0, 10.0]" in r.stdout, r.stdout + r.stderr
 
+def pose(m, k, t):
+    """與 static/js/motion.js 相同的姿態（僅 z 軸旋轉類）。"""
+    import build123d as bd
+    c = bd.Vector(*m["c"]); T = lambda v: bd.Location(v); R = lambda r: bd.Location((0, 0, 0), (0, 0, 1), 360 * r * t)
+    if m["kind"] == "rotate": return T(c) * R(m["ratio"]) * T(c * -1)
+    p = bd.Vector(*m["pivots"][k]); q = (T(c) * R(m["ratio"]) * T(c * -1) * T(p)).position
+    return T(q) * R(m["spin"]) * T(p * -1)
+
+def test_motion_gears():
+    """行星齒輪在各角度都不互相穿透"""
+    from easycad import motion
+    d = json.loads(next((ROOT / "examples").glob("2-*.ecad")).read_text(encoding="utf-8")); ev = Evaluator(d).run()
+    mo, err, turns = motion.collect(ev); assert not err and turns == 4 and len(mo) == 3, (err, turns, mo)
+    by = {n["name"]: n["id"] for n in d["nodes"]}; S = lambda name, k, t: (lambda q: (pose(mo[by[name]], k, t) * q[2] if by[name] in mo else q[2]) and q[1].moved((pose(mo[by[name]], k, t) if by[name] in mo else __import__("build123d").Location()) * q[2]))(ev.parts(by[name])[k])
+    assert len(ev.parts(by["行星輪 ×3"])) == 3
+    hit = lambda a, b: (lambda r: sum(x.volume for x in r) if isinstance(r, (list, tuple)) else r.volume if r else 0)(a.intersect(b) or 0)
+    for t in (0, .013, .37):
+        p = S("行星輪 ×3", 1, t)
+        for o in ("太陽輪", "齒環", "行星架"): v = hit(p, S(o, 0, t)); assert v < .5, (t, o, v)
+    assert hit(S("行星輪 ×3", 1, .013), S("太陽輪", 0, 0)) > .5  # 對照：沒有同步轉動就會撞齒
+
+def test_motion_errors():
+    from easycad import motion
+    ev = run(N("b", "box", {}, motion={"kind": "rotate", "ratio": "沒有這個"}), N("s", "box", {}, motion={"kind": "slide", "axis": "x", "ratio": 1, "stroke": "2*3"}))
+    mo, err, turns = motion.collect(ev); assert "b" in err and mo["s"]["stroke"] == 6 and turns == 1, (mo, err)
+    assert motion.period([{"ratio": .25, "spin": -.5}]) == 4 and motion.period([{"ratio": math.pi}]) is None
+
+def test_motion_blend():
+    """.blend 的動畫與 CAD 姿態一致"""
+    from easycad import motion
+    import subprocess
+    d = json.loads(next((ROOT / "examples").glob("2-*.ecad")).read_text(encoding="utf-8"))
+    d["nodes"].append(N("sl", "box", {"l": 5, "w": 5, "h": 5}, pos=[200, 0, 0], motion={"kind": "slide", "axis": "x", "ratio": 2, "stroke": 30}))
+    ev = Evaluator(d).run(); mo = motion.collect(ev)[0]; pl = next(m for m in mo.values() if m["kind"] == "planet"); F = 60; t = F / 96
+    with tempfile.TemporaryDirectory() as tmp:
+        p = exporter.export(ev, "blend", Path(tmp) / "m.blend", quality="draft")
+        code = f"""import bpy,json
+bpy.ops.wm.open_mainfile(filepath={str(p)!r});s=bpy.context.scene;r={{'end':s.frame_end}}
+for f in (1,{1 + F},385):
+    s.frame_set(f);g=bpy.context.evaluated_depsgraph_get()
+    r[f]={{o.name:[list(x) for x in o.evaluated_get(g).matrix_world] for o in s.objects if o.type=='MESH'}}
+print('J'+json.dumps(r))"""
+        r = subprocess.run([sys.executable, "-X", "utf8", "-c", code], capture_output=True, text=True, encoding="utf8")
+    j = json.loads(next(l for l in r.stdout.splitlines() if l.startswith("J"))[1:]); assert j["end"] == 384
+    ang = lambda M: math.atan2(M[1][0], M[0][0]); same = lambda a, b: abs(math.remainder(a - b, math.tau)) < 1e-3
+    a = j[str(1 + F)]
+    for k in range(3):
+        M = a[f"行星輪 ×3 {k + 1}"]; L = pose(pl, k, t) * __import__("build123d").Location(tuple(pl["pivots"][k]))
+        assert math.dist([M[i][3] for i in range(3)], [*L.position]) < 1e-3 and same(ang(M), math.tau * pl["spin"] * t), (k, M)
+    assert same(ang(a["太陽輪"]), math.tau * t) and same(ang(a["行星架"]), math.tau * t / 4)
+    assert abs(a["sl"][0][3] - 30 * (1 - math.cos(math.tau * 2 * t)) / 2) < .01, a["sl"]
+    assert all(near(x, y, 1e-3) for n in j["1"] for A, B in zip(j["1"][n], j["385"][n]) for x, y in zip(A, B)), "loop"
+
 bad = 0
 for n, f in list(globals().items()):
     if n.startswith("test_") and (len(sys.argv) < 2 or any(a in n for a in sys.argv[1:])):

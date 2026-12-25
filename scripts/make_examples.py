@@ -138,7 +138,7 @@ d.add("linear", "馬達固定螺絲", {"nx": 2, "dx": "孔距", "ny": 1, "dy": 0
 d.save("1-步進馬達支架")
 
 # ================= 2. 行星齒輪減速機 =================
-d = Doc("行星齒輪減速機", "太陽輪 18 齒、行星輪 18 齒、內齒環 54 齒，減速比 4:1。\n改變「模數」會同步縮放整組齒輪與行星架。",
+d = Doc("行星齒輪減速機", "太陽輪 18 齒、行星輪 18 齒、內齒環 54 齒，減速比 4:1。\n改變「模數」會同步縮放整組齒輪與行星架，按播放可看運轉。",
         模數=1.5, 太陽齒=18, 行星齒=18, 齒寬=12, 內環齒="太陽齒 + 2*行星齒", 中心距="模數*(太陽齒 + 行星齒)/2", 外徑="模數*內環齒 + 2.5*模數 + 14", 減速比="1 + 內環齒/太陽齒")
 ring = d.add("part", "內齒環", {"part": "ringgear", "m": "模數", "z": "內環齒", "h": "齒寬", "wall": 7, "back": .1}, rot=[0, 0, "180/內環齒"])
 ears = d.add("cylinder", "固定耳", {"d": 14, "h": "齒寬", "angle": 360}, pos=["外徑/2 + 1", 0, 0])
@@ -149,9 +149,10 @@ h0 = d.add("fuse", "齒環外殼", {}, [ring, ear5])
 hh = d.add("cylinder", "固定孔", {"d": 5.5, "h": "齒寬 + 2", "angle": 360}, pos=["外徑/2 + 2", 0, -1])
 hp = d.add("polar", "固定孔 ×6", {"count": 6, "angle": 360, "axis": "z", "cx": 0, "cy": 0, "cz": 0, "merge": False}, [hh])
 d.add("cut", "齒環", {}, [h0, hp], color="#3f5f8f", material="aluminum")
-d.add("part", "太陽輪", {"part": "spur", "m": "模數", "z": "太陽齒", "h": "齒寬", "bore": 8, "hub_d": 16, "hub_h": 8, "key": True, "back": .1, "pa": "20"}, color="#cfa64a", material="brass")
+d.add("part", "太陽輪", {"part": "spur", "m": "模數", "z": "太陽齒", "h": "齒寬", "bore": 8, "hub_d": 16, "hub_h": 8, "key": True, "back": .1, "pa": "20"}, color="#cfa64a", material="brass", motion={"kind": "rotate", "axis": "z", "cx": 0, "cy": 0, "cz": 0, "ratio": 1})
 pl = d.add("part", "行星輪", {"part": "spur", "m": "模數", "z": "行星齒", "h": "齒寬 - 0.6", "bore": 10, "hub_d": 0, "hub_h": 0, "key": False, "back": .1, "pa": "20"}, pos=["中心距", 0, .3], rot=[0, 0, "180/行星齒"])
-d.add("polar", "行星輪 ×3", {"count": 3, "angle": 360, "axis": "z", "cx": 0, "cy": 0, "cz": 0, "merge": False}, [pl], color="#d3d8de", material="steel")
+d.add("polar", "行星輪 ×3", {"count": 3, "angle": 360, "axis": "z", "cx": 0, "cy": 0, "cz": 0, "merge": False}, [pl], color="#d3d8de", material="steel",
+      motion={"kind": "planet", "axis": "z", "cx": 0, "cy": 0, "cz": 0, "ratio": "1/減速比", "spin": "1/減速比 - (1 - 1/減速比)*太陽齒/行星齒"})
 disc = d.add("cylinder", "行星架圓盤", {"d": "中心距*2 + 24", "h": 6, "angle": 360}, pos=[0, 0, -7])
 pin = d.add("cylinder", "行星軸", {"d": 9.9, "h": "齒寬 + 3", "angle": 360}, pos=["中心距", 0, -2])
 pin3 = d.add("polar", "行星軸 ×3", {"count": 3, "angle": 360, "axis": "z", "cx": 0, "cy": 0, "cz": 0, "merge": False}, [pin])
@@ -160,7 +161,7 @@ cc = d.add("fuse", "行星架毛坯", {}, [disc, pin3, out])
 sl = d.add("cylinder", "減重孔", {"d": 13, "h": 10, "angle": 360}, pos=["中心距*cos(60)", "中心距*sin(60)", -9])
 sl3 = d.add("polar", "減重孔 ×3", {"count": 3, "angle": 360, "axis": "z", "cx": 0, "cy": 0, "cz": 0, "merge": False}, [sl])
 car = d.add("cut", "行星架切削", {}, [cc, sl3])
-d.add("chamfer", "行星架", {"dist": .6, "edges": "ends"}, [car], color="#d2453c", material="aluminum")
+d.add("chamfer", "行星架", {"dist": .6, "edges": "ends"}, [car], color="#d2453c", material="aluminum", motion={"kind": "rotate", "axis": "z", "cx": 0, "cy": 0, "cz": 0, "ratio": "1/減速比"})
 d.add("part", "輸出軸承 6002", {"part": "bearing", "size": "6002", "seal": "橡膠 2RS"}, pos=[0, 0, -17])
 bo = d.add("part", "M5 螺絲", {"part": "shcs", "size": "M5", "L": 20, "thread": False}, pos=["外徑/2 + 2", 0, "齒寬"])
 d.add("polar", "M5 螺絲 ×6", {"count": 6, "angle": 360, "axis": "z", "cx": 0, "cy": 0, "cz": 0, "merge": False}, [bo], color="#2b3038", material="steel")

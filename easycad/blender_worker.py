@@ -8,6 +8,55 @@ import sys
 from pathlib import Path
 
 
+FPS, TURN = 24, 96  # 驅動件每圈 4 秒
+
+
+def fcurves(obj):
+    a = obj.animation_data
+    return a.action.layers[0].strips[0].channelbag(a.action_slot).fcurves
+
+
+def spin(obj, axis, turns_per_drive, turns):
+    """整段時間等速旋轉，前後無限延伸。"""
+    obj.rotation_euler = (0, 0, 0)
+    obj.keyframe_insert("rotation_euler", index=axis, frame=1)
+    obj.rotation_euler[axis] = math.tau * turns_per_drive * turns
+    obj.keyframe_insert("rotation_euler", index=axis, frame=1 + TURN * turns)
+    obj.rotation_euler[axis] = 0
+    for c in fcurves(obj):
+        c.extrapolation = "LINEAR"
+        for k in c.keyframe_points:
+            k.interpolation = "LINEAR"
+
+
+def animate(bpy, col, obj, mo, turns, empties):
+    """把 CAD 的運動設定轉成關鍵影格；物件原點已移到旋轉中心。"""
+    axis = "xyz".index(mo["axis"])
+    if mo["kind"] == "rotate":
+        spin(obj, axis, mo["ratio"], turns)
+    elif mo["kind"] == "planet":  # 公轉交給父層空物件，子物件補上相對自轉
+        key = (mo["axis"], *mo["c"], mo["ratio"])
+        if key not in empties:
+            e = empties[key] = bpy.data.objects.new("公轉中心", None)
+            e.location = mo["c"]
+            col.objects.link(e)
+            spin(e, axis, mo["ratio"], turns)
+        obj.parent = empties[key]
+        obj.location = [a - b for a, b in zip(mo["pivot"], mo["c"])]
+        spin(obj, axis, mo["spin"] - mo["ratio"], turns)
+    else:
+        base, half = obj.location[axis], abs(mo["ratio"]) * 2
+        if not half:
+            return
+        for i in range(math.ceil(turns * half) + 1):
+            obj.location[axis] = base + (mo["stroke"] if i % 2 else 0)
+            obj.keyframe_insert("location", index=axis, frame=1 + TURN * i / half)
+        obj.location[axis] = base
+        for c in fcurves(obj):
+            for k in c.keyframe_points:
+                k.interpolation, k.easing = "SINE", "EASE_IN_OUT"
+
+
 def main(job_path):
     import bpy
     import numpy as np
@@ -22,10 +71,15 @@ def main(job_path):
     col = bpy.data.collections.new(job["title"][:60])
     scene.collection.children.link(col)
 
-    lo, hi, mats = np.full(3, 1e18), np.full(3, -1e18), {}
+    lo, hi, mats, empties = np.full(3, 1e18), np.full(3, -1e18), {}, {}
+    turns = job["turns"]
+    scene.render.fps = FPS
     for i, m in enumerate(job["meshes"]):
         v, t, n = data[f"v{i}"], data[f"t{i}"], data[f"n{i}"]
         lo, hi = np.minimum(lo, v.min(0)), np.maximum(hi, v.max(0))
+        mo = m["motion"]
+        if mo:
+            v = v - np.array(mo["pivot"], v.dtype)
         me = bpy.data.meshes.new(m["name"])
         me.from_pydata(v.tolist(), [], t.tolist())
         me.validate()
@@ -45,7 +99,12 @@ def main(job_path):
             mat.diffuse_color = (*lin, 1)
             mats[key] = mat
         me.materials.append(mats[key])
-        col.objects.link(bpy.data.objects.new(m["name"], me))
+        obj = bpy.data.objects.new(m["name"], me)
+        col.objects.link(obj)
+        if mo:
+            obj.location = mo["pivot"]
+            animate(bpy, col, obj, mo, turns, empties)
+            scene.frame_end = TURN * turns  # 最後一格的下一格等於第 1 格，可無縫循環
 
     # 攝影機與燈光：開檔後可直接算圖
     c, r = Vector(((lo + hi) / 2).tolist()), float(np.linalg.norm(hi - lo)) / 2 or 1

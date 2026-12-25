@@ -117,6 +117,23 @@ def flow_gizmo(u):
     pg.click("button[title='右視圖']"); pg.wait_for_timeout(500); d = pg.evaluate("EasyCAD.vp.cam.position.toArray()"); assert d[0] > 50 and abs(d[1]) < 1, d; pg.click("button[aria-label='透視／正交']"); pg.wait_for_timeout(300); u.shot("ortho")
 
 
+def flow_motion(u):
+    """範例播放、暫停、拖曳角度、關閉歸位；自行設定旋轉"""
+    pg = u.pg; pg.goto(pg.url.split("?")[0] + "?example=2-行星齒輪減速機"); pg.wait_for_function("window.EasyCAD?.vp.items.length>7"); settle(pg)
+    M = "(()=>EasyCAD.vp.items.map(x=>[...x.g.matrix.elements]))()"; rest = pg.evaluate(M); assert pg.is_visible("#motion-box") and not pg.evaluate("EasyCAD.S.dirty")
+    pg.click("#motion-box button:has-text('播放')"); pg.wait_for_timeout(900); a = pg.evaluate(M); pg.click("#motion-box button:has-text('暫停')"); t = pg.evaluate("EasyCAD.mo.t"); assert .05 < t < 1.5, t
+    ids = pg.evaluate("EasyCAD.vp.items.map(x=>x.id)"); mov = pg.evaluate("Object.keys(EasyCAD.mo.map)"); assert len(mov) == 3
+    for i, r, q in zip(ids, rest, a): assert (r != q) == (i in mov), i
+    pg.click(".row:has-text('行星架')"); settle(pg); pg.wait_for_timeout(200); assert pg.evaluate("(()=>{const h=EasyCAD.vp.hi.children[0].matrixWorld.elements,x=EasyCAD.vp.items.find(x=>x.id===EasyCAD.S.sel[0].id).g.matrixWorld.elements;return x.every((v,i)=>Math.abs(v-h[i])<1e-6)})()"), "highlight"
+    assert pg.input_value("#mo-ratio") == "1/減速比"; u.shot("motion"); pg.evaluate("document.activeElement.blur()"); pg.keyboard.press("Space"); pg.wait_for_timeout(300); assert pg.evaluate("EasyCAD.mo.playing && EasyCAD.mo.t") > t
+    pg.click("#motion-box button[aria-label^='關閉']"); assert pg.evaluate(M) == rest and not pg.is_visible("#motion-box")
+    pg.evaluate("EasyCAD.load({name:'x',nodes:[]})"); settle(pg); u.tool("方塊"); settle(pg); pg.click("button[aria-label^='播放運動']"); assert "還沒有" in pg.inner_text("#toasts")
+    pg.select_option("#mo-kind", "rotate"); settle(pg); pg.fill("#mo-ratio", "-2"); settle(pg); pg.click("#props button:has-text('播放')"); pg.wait_for_timeout(500); assert pg.evaluate("EasyCAD.mo.playing && EasyCAD.vp.items[0].g.matrix.elements[1]") < -.05
+    pg.fill("#mo-ratio", "沒有"); settle(pg); assert "運動設定" in pg.inner_text("#props"); pg.fill("#mo-ratio", "1"); settle(pg)
+    u.tool("圓角"); settle(pg); assert pg.evaluate("[!!EasyCAD.S.doc.nodes[0].motion, !!EasyCAD.S.doc.nodes[1].motion]") == [False, True]
+    pg.keyboard.press("Escape"); pg.evaluate("EasyCAD.select([{id:EasyCAD.S.doc.nodes[1].id}])"); settle(pg); pg.evaluate("document.activeElement.blur()"); pg.keyboard.press("Delete"); settle(pg); assert pg.evaluate("EasyCAD.S.doc.nodes[0].motion.kind") == "rotate"
+
+
 bad = 0
 for name, fn in list(globals().items()):
     if not name.startswith("flow_") or (args and not any(a == name[5:] for a in args)): continue

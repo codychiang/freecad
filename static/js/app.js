@@ -3,6 +3,7 @@ import { TYPES, MATERIALS, SWATCHES, defaults } from './schema.js';
 import { S, on, api, apiJson, node, roots, consumed, parentsOf, rootOf, newId, uniqueName, commit, load, rebuild, doUndo, doRedo, canUndo, canRedo, isSolid, select } from './store.js';
 import { Viewport, T, getMesh } from './viewport.js';
 import { Sketcher } from './sketcher.js';
+import { Motion } from './motion.js';
 import { openLibrary, catalog, partSpec, partFields } from './library.js';
 
 let session = null, gz = null, treeOpen = new Set(), dead = new Set(), measuring = null;
@@ -21,6 +22,7 @@ const vp = new Viewport($('#view'), {
   gizmoEnd: p => gizmoEnd(p),
   camera: cam => { const m = new T.Matrix4().makeRotationFromQuaternion(cam.quaternion.clone().invert()).elements; $('#cube').style.transform = `matrix3d(${m[0]},${-m[1]},${m[2]},0,${m[4]},${-m[5]},${m[6]},0,${m[8]},${-m[9]},${m[10]},0,0,0,0,1)`; },
 });
+const mo = new Motion(vp, $('#motion-box'), { rootOf, before: () => { if (session) endSession(); stopMeasure(); setGz(null); }, changed: () => syncTools() });
 const NAMES = { PLANE: '平面', CYLINDER: '圓柱面', CONE: '圓錐面', SPHERE: '球面', TORUS: '環面', LINE: '直線', CIRCLE: '圓弧' };
 const infoOf = hit => hit.kind === 'face' ? hit.item.d.faces[hit.i] : hit.item.d.edges[hit.i];
 function descInfo(kind, f) { return `${NAMES[f.t] || (kind === 'face' ? '曲面' : '曲線')}，${kind === 'face' ? `面積 ${fmt(f.s)} mm²` : `長 ${fmt(f.s)} mm`}${f.r ? `，直徑 ${fmt(f.r * 2, 3)} mm` : ''}`; }
@@ -42,6 +44,7 @@ async function refreshView() {
   if (session?.show) for (const id of session.show) if (!items.some(i => i.id === id)) items.push(...itemsFor(id, { chain: chain(id) }));
   if (!session) for (const id of selIds()) if (used.has(id)) items.push(...itemsFor(id, { ghost: S.res.nodes[id]?.kind !== 'sketch', chain: chain(id) }));
   try { if (!await vp.setItems(items)) return; } catch (e) { toast(e.message, 'err'); return; }
+  mo.refresh(S.res, S.fit);
   if (S.fit) { S.fit = false; vp.fit(null, new T.Vector3(1, -1.25, 0.85), true); }
   mark(); updateGizmo(); stats(); applySection();
   $('#empty').replaceChildren(...(S.doc.nodes.length ? [] : [h('div', {}, h('h3', {}, '從哪裡開始？'), h('p', {}, '放一個基本體，或在平面上畫草圖再擠出。標準螺絲、軸承、齒輪可直接從零件庫取用。'), h('div', { class: 'acts' }, h('button', { class: 'btn pri', onclick: () => cmd.sketch() }, ic('sketch'), '畫草圖'), h('button', { class: 'btn', onclick: () => cmd.box() }, ic('box'), '方塊'), h('button', { class: 'btn', onclick: () => cmd.library() }, ic('part'), '零件庫')))]));
@@ -70,7 +73,7 @@ on('busy', b => { $('#busy').hidden = !b; });
 // ================= 點選工作階段 =================
 /** 進入點選模式：{kind, multi, show:[id], hide:id, only:id, hint, onPick, marks, done, extra} */
 function startSession(o) {
-  endSession(true); setGz(null); stopMeasure(); session = { marks: [], ...o }; vp.pick = { kind: o.kind, id: o.only };
+  mo.close(); endSession(true); setGz(null); stopMeasure(); session = { marks: [], ...o }; vp.pick = { kind: o.kind, id: o.only };
   hint(); rebuild(0);
 }
 function hint() {
@@ -106,6 +109,7 @@ function add(type, { p = {}, ins = [], name, ...rest } = {}, noSel) {
   if (type === 'sketch') { delete n.pos; delete n.rot; }
   const first = ins.map(node).find(q => q && q.type !== 'sketch'); if (first) { n.color ??= first.color; n.material ??= first.material; for (const k of ['color', 'material']) if (n[k] === undefined) delete n[k]; }
   commit(d => {
+    if (first?.motion && !consumed().has(first.id)) { n.motion = first.motion; delete first.motion; } // 運動屬於頂層實體
     const mod = TYPES[type].feat && ins.length ? ins.at(-1) : null; // 對子節點套用修改時，插入到原父節點之間
     const ps = mod && isSolid(mod) ? parentsOf(mod) : []; d.nodes.push(n); for (const q of ps) q.in = q.in.map(i => i === mod ? id : i);
     for (const s of d.nodes) if (s.type === 'sketch' && ins.length === 1 && false) s.p.ref.node = id;
@@ -151,7 +155,7 @@ const cmd = {
   loft() { const s = freeSketches(2, 'loft'); if (s) add('loft', { ins: s }); }, sweep() { const s = freeSketches(2, 'sweep'); if (s) add('sweep', { ins: s.slice(0, 2) }); },
   ...Object.fromEntries(['fillet', 'chamfer', 'shell', 'hole', 'split', 'scale', 'mirror', 'linear', 'polar'].map(t => [t, () => modifier(t)])), ...Object.fromEntries(['fuse', 'cut', 'common', 'group'].map(t => [t, () => boolean(t)])),
   library() { openLibrary({ params: S.doc.params, onInsert: (spec, vals) => { const f = S.sel.find(s => s.sub && (s.sub.info.t === 'PLANE' || s.sub.info.t === 'CIRCLE')), a = f ? attachTo(f.sub) : {}, first = !S.doc.nodes.length; add('part', { name: spec.name, p: { part: spec.id, ...vals }, ...a }); if (first) S.fit = true; toast(f ? `已將「${spec.name}」貼附到選取位置` : `已加入「${spec.name}」。用「貼附」可快速對齊到面或孔`, 'ok'); } }); },
-  measure() { if (measuring) { stopMeasure(); return; } endSession(); select([]); setGz(null); measuring = { picks: [] }; measureHint('點選一個面或邊查看尺寸，再點第二個計算距離'); syncTools(); },
+  measure() { if (measuring) { stopMeasure(); return; } mo.close(); endSession(); select([]); setGz(null); measuring = { picks: [] }; measureHint('點選一個面或邊查看尺寸，再點第二個計算距離'); syncTools(); },
   section() { const b = $('#section-box'); b.hidden = !b.hidden; if (!b.hidden && !b.children.length) buildSection(); applySection(); syncTools(); },
   attach() { const n = one(); if (!n || n.type === 'sketch' || consumed().has(n.id)) { toast('請先選取要移動的物件'); return; } startSession({ kind: 'any', hint: `將「${n.name}」貼附到：點選平面或圓形邊`, onPick: hit => { const t = infoOf(hit).t; if (hit.item.id === n.id) return toast('請點選其他物件'); if (t !== 'PLANE' && t !== 'CIRCLE') return toast('請點選平面或圓形邊'); const a = attachTo({ info: infoOf(hit), m: hit.item.m, kind: hit.kind }); endSession(true); commit(() => Object.assign(node(n.id), a)); renderProps(); } }); vp.pick = {}; },
   import: () => $('#file-import').click(), move: () => setGz(gz === 'translate' ? null : 'translate'), rotate: () => setGz(gz === 'rotate' ? null : 'rotate'),
@@ -173,16 +177,16 @@ async function sketchContext(n, nodes) {
   return flat.length || all.length > 250 ? flat : all;
 }
 async function newSketch(p, next) {
-  const n = { id: newId(), type: 'sketch', name: uniqueName('草圖'), visible: true, p: { ...defaults('sketch'), ...p }, in: [], sk: { points: {}, entities: [], constraints: [] } };
+  mo.close(); const n = { id: newId(), type: 'sketch', name: uniqueName('草圖'), visible: true, p: { ...defaults('sketch'), ...p }, in: [], sk: { points: {}, entities: [], constraints: [] } };
   try { const refs = await sketchContext(n, [...S.doc.nodes, n]); sk.open({ name: n.name, sk: n.sk, refs, onDone: k => { if (!k.entities.length) { toast('草圖是空的，未建立'); return; } n.sk = k; commit(d => d.nodes.push(n)); select([{ id: n.id }]); if (S.doc.nodes.length === 1) S.fit = true; if (next) { fromSketch(next, n.id); } else toast(`已建立「${n.name}」`, 'ok', { label: '擠出', run: () => node(n.id) && fromSketch('extrude', n.id) }); } }); } catch (e) { toast(e.message, 'err'); }
 }
 async function editSketch(id) {
-  endSession(true); const n = node(id); let refs = []; try { refs = await sketchContext(n, S.doc.nodes); } catch (e) { toast(e.message, 'err'); }
+  mo.close();  endSession(true); const n = node(id); let refs = []; try { refs = await sketchContext(n, S.doc.nodes); } catch (e) { toast(e.message, 'err'); }
   sk.open({ name: n.name, sk: n.sk, refs, onDone: (k, dirty) => { if (dirty) commit(() => { node(id).sk = k; }); } });
 }
 
 // ================= 移動／旋轉、量測、剖面 =================
-function setGz(m) { gz = m; updateGizmo(); syncTools(); }
+function setGz(m) { if (m) mo.close(); gz = m; updateGizmo(); syncTools(); }
 function updateGizmo() { const n = one(); if (!gz || !n || n.type === 'sketch' || !S.res.nodes[n.id]?.loc || session) { vp.setGizmo(null); return; } vp.setGizmo(gz, chain(n.id).multiply(mat4(S.res.nodes[n.id].loc)), [n.id]); }
 function gizmoEnd(p) { const n = one(); if (!n) return; const a = placeOf(chain(n.id).invert().multiply(p.matrixWorld)), old = placeOf(mat4(S.res.nodes[n.id].loc)); commit(() => { for (const k of ['pos', 'rot']) node(n.id)[k] = a[k].map((v, i) => Math.abs(v - old[k][i]) < 1e-3 ? n[k]?.[i] ?? v : Math.round(v * 100) / 100); }); renderProps(); }
 function stopMeasure() { if (!measuring) return; measuring = null; vp.annotate([]); $('#hint').replaceChildren(); mark(); syncTools(); }
@@ -225,6 +229,7 @@ function remove(ids, deep) {
     for (const id of ids) {
       const n = node(id); if (!n) continue; const gone = deep ? subtree(id) : new Set([id]), heir = deep ? null : (n.in || []).filter(i => node(i)?.type !== 'sketch').at(TYPES[n.type].feat ? -1 : 0);
       for (const q of d.nodes) { if (gone.has(q.id)) continue; q.in = (q.in || []).flatMap(i => gone.has(i) ? (heir && !q.in.includes(heir) && i === id ? [heir] : []) : [i]); if (heir && q.p?.ref?.node === id) q.p.ref.node = heir; }
+      if (n.motion && heir && !consumed().has(id)) node(heir).motion = n.motion;
       d.nodes = d.nodes.filter(q => !gone.has(q.id));
     }
   }); select([]);
@@ -244,7 +249,7 @@ const toggleVis = () => { const ids = selIds(); commit(() => { const v = ids.som
 // ================= 變數 =================
 function renderVars() {
   const el = $('#vars'); if (el.contains(document.activeElement) && document.activeElement.tagName === 'INPUT') { S.doc.params.forEach((p, i) => { const v = el.children[i]?.querySelector('.v'); if (v) setVal(v, p); }); return; }
-  const setName = (i, inp) => { const v = inp.value.trim(), p = S.doc.params[i]; if (v === p.name) return; if (!/^[A-Za-z_\u4e00-\u9fff][\w\u4e00-\u9fff]*$/.test(v) || v === 'pi' || S.doc.params.some((q, j) => j !== i && q.name === v)) { toast('變數名稱需唯一，且只能用文字、數字與底線（不可數字開頭）', 'err'); inp.value = p.name; return; } const re = new RegExp(`(?<![\\w\\u4e00-\\u9fff])${p.name}(?![\\w\\u4e00-\\u9fff])`, 'g'); commit(d => { const fix = (o, key) => { if (!o || typeof o !== 'object') return; for (const k of Object.keys(o)) { if (typeof o[k] === 'string') { if (!['text', 'name', 'type', 'id', 'part', 'blob', 'filename', 'plane', 'op', 'size', 'kind', 'axis', 'line', 'node', 't', 'edges', 'extent', 'font', 'material', 'color', 'format', 'keep', 'seal'].includes(k) && key !== 'refs' && key !== 'points_') o[k] = o[k].replace(re, v); } else fix(o[k], k); } }; d.nodes.forEach(n => { fix(n.p); fix(n.pos); fix(n.rot); n.sk?.constraints.forEach(c => { if (typeof c.value === 'string') c.value = c.value.replace(re, v); }); }); d.params.forEach(q => { if (typeof q.expr === 'string') q.expr = q.expr.replace(re, v); }); d.params[i].name = v; }); renderProps(); };
+  const setName = (i, inp) => { const v = inp.value.trim(), p = S.doc.params[i]; if (v === p.name) return; if (!/^[A-Za-z_\u4e00-\u9fff][\w\u4e00-\u9fff]*$/.test(v) || v === 'pi' || S.doc.params.some((q, j) => j !== i && q.name === v)) { toast('變數名稱需唯一，且只能用文字、數字與底線（不可數字開頭）', 'err'); inp.value = p.name; return; } const re = new RegExp(`(?<![\\w\\u4e00-\\u9fff])${p.name}(?![\\w\\u4e00-\\u9fff])`, 'g'); commit(d => { const fix = (o, key) => { if (!o || typeof o !== 'object') return; for (const k of Object.keys(o)) { if (typeof o[k] === 'string') { if (!['text', 'name', 'type', 'id', 'part', 'blob', 'filename', 'plane', 'op', 'size', 'kind', 'axis', 'line', 'node', 't', 'edges', 'extent', 'font', 'material', 'color', 'format', 'keep', 'seal'].includes(k) && key !== 'refs' && key !== 'points_') o[k] = o[k].replace(re, v); } else fix(o[k], k); } }; d.nodes.forEach(n => { fix(n.p); fix(n.pos); fix(n.rot); fix(n.motion); n.sk?.constraints.forEach(c => { if (typeof c.value === 'string') c.value = c.value.replace(re, v); }); }); d.params.forEach(q => { if (typeof q.expr === 'string') q.expr = q.expr.replace(re, v); }); d.params[i].name = v; }); renderProps(); };
   el.replaceChildren(...S.doc.params.map((p, i) => { const v = h('span', { class: 'v' }); setVal(v, p); return h('div', { class: 'var' }, h('input', { type: 'text', value: p.name, 'aria-label': '變數名稱', title: p.note || '', onchange: e => setName(i, e.target) }), h('input', { type: 'text', value: p.expr, title: String(p.expr), 'aria-label': `${p.name} 的值`, oninput: e => { const t = e.target.value.trim(); if (t) commit(d => { d.params[i].expr = isNaN(+t) ? t : +t; }, 'var' + i); } }), v, ibtn('x', '刪除變數', () => commit(d => d.params.splice(i, 1)))); }));
   if (!S.doc.params.length) el.append(h('p', { class: 'none', style: { padding: '0 4px' } }, '新增變數後，可在任何數值欄輸入算式，例如 寬度/2 + 5。'));
 }
@@ -282,8 +287,21 @@ function renderProps() {
   if (['extrude', 'revolve'].includes(n.type) && (n.p.op || 'new') !== 'new') { const cur = n.in[1], opts = roots().filter(r => r.type !== 'sketch' && r.id !== rootOf(id) && !dependsOn(r.id, id)); kids.push(fld('目標實體', h('select', { onchange: e => commit(() => { node(id).in[1] = e.target.value; }) }, [node(cur), ...opts].filter(Boolean).map(q => h('option', { value: q.id, selected: q.id === cur }, q.name))))); }
   if (n.in?.length) { kids.push(secT(n.type === 'cut' ? '主體與刀具' : '來源'), h('div', { class: 'lst' }, n.in.map((i, k) => { const q = node(i); return h('div', {}, h('span', {}, (n.type === 'cut' && !k ? '主體：' : '') + (q?.name ?? '（已刪除）')), q?.type === 'sketch' && ibtn('sketch', '編輯草圖', () => editSketch(i)), n.in.length > 1 && k > 0 && ['cut', 'fuse', 'common', 'group', 'loft', 'sweep'].includes(n.type) && ibtn('undo', '上移', () => { commit(() => { const a = node(id).in; [a[k - 1], a[k]] = [a[k], a[k - 1]]; }); renderProps(); }), ibtn('chev', '選取此來源', () => { expandTo(i); select([{ id: i }]); })); }))); }
   if (!t.noPlace) { const tri = (k, u, lab) => h('div', { class: 'tri' }, [0, 1, 2].map(i => { const w = numInput(n[k]?.[i] ?? 0, x => commit(() => { const a = node(id)[k] ||= [0, 0, 0]; a[i] = x; }, id + k + i), { label: `${lab} ${'XYZ'[i]}` }); w.className += ' ax'; w.dataset.a = 'XYZ'[i]; w.classList.remove('u'); return w; }));
-    kids.push(secT('位置'), h('div', { class: 'note', style: { margin: '0 0 4px' } }, '移動 mm'), tri('pos', 'mm', '位置'), h('div', { class: 'note', style: { margin: '8px 0 4px' } }, '旋轉角度'), tri('rot', '°', '旋轉'), h('div', { class: 'acts' }, h('button', { class: 'btn sm' + (gz === 'translate' ? ' on' : ''), onclick: () => cmd.move() }, ic('move'), '拖移'), h('button', { class: 'btn sm' + (gz === 'rotate' ? ' on' : ''), onclick: () => cmd.rotate() }, ic('rotate'), '旋轉'), !consumed().has(id) && h('button', { class: 'btn sm', onclick: () => cmd.attach() }, ic('attach'), '貼附'), h('button', { class: 'btn sm', onclick: () => { commit(() => { node(id).pos = [0, 0, 0]; node(id).rot = [0, 0, 0]; }); renderProps(); } }, '歸零')), secT('外觀與材質'), appearance([id])); }
+    kids.push(secT('位置'), h('div', { class: 'note', style: { margin: '0 0 4px' } }, '移動 mm'), tri('pos', 'mm', '位置'), h('div', { class: 'note', style: { margin: '8px 0 4px' } }, '旋轉角度'), tri('rot', '°', '旋轉'), h('div', { class: 'acts' }, h('button', { class: 'btn sm' + (gz === 'translate' ? ' on' : ''), onclick: () => cmd.move() }, ic('move'), '拖移'), h('button', { class: 'btn sm' + (gz === 'rotate' ? ' on' : ''), onclick: () => cmd.rotate() }, ic('rotate'), '旋轉'), !consumed().has(id) && h('button', { class: 'btn sm', onclick: () => cmd.attach() }, ic('attach'), '貼附'), h('button', { class: 'btn sm', onclick: () => { commit(() => { node(id).pos = [0, 0, 0]; node(id).rot = [0, 0, 0]; }); renderProps(); } }, '歸零')), secT('外觀與材質'), appearance([id]));
+    if (!consumed().has(id)) kids.push(secT('運動'), ...motionFields(n)); }
   kids.push(statSlot); el.replaceChildren(...kids.filter(Boolean)); el.scrollTop = y; stats();
+}
+function motionFields(n) {
+  const id = n.id, m = n.motion || {}, K = m.kind || '', put = (k, v, key) => commit(() => { node(id).motion[k] = v; }, key && id + 'mo' + k);
+  const nf = (k, l, u = '') => fld(l, numInput(m[k] ?? 0, v => put(k, v, 1), { u, id: 'mo-' + k }), 'mo-' + k);
+  const setKind = k => { commit(() => { const q = node(id); if (!k) { delete q.motion; return; } const at = k === 'planet' ? [0, 0, 0] : q.pos || [0, 0, 0]; q.motion = { axis: 'z', cx: at[0], cy: at[1], cz: at[2], ratio: 1, ...(k === 'planet' && { spin: 1 }), ...(k === 'slide' && { stroke: 20 }), ...q.motion, kind: k }; }); renderProps(); };
+  const out = [fld('方式', h('select', { id: 'mo-kind', onchange: e => setKind(e.target.value) }, [['', '固定不動'], ['rotate', '旋轉'], ['planet', '公轉＋自轉（行星輪）'], ['slide', '往復滑動']].map(([a, b]) => h('option', { value: a, selected: a === K }, b))), 'mo-kind')];
+  if (!K) return out;
+  out.push(fld('軸向', h('select', { id: 'mo-axis', onchange: e => put('axis', e.target.value) }, ['x', 'y', 'z'].map(a => h('option', { value: a, selected: a === (m.axis || 'z') }, a.toUpperCase() + ' 軸'))), 'mo-axis'));
+  if (K === 'slide') out.push(nf('stroke', '行程', 'mm'), nf('ratio', '每圈往復', '次'));
+  else out.push(h('div', { class: 'note', style: { margin: '0 0 4px' } }, '軸心 mm'), h('div', { class: 'tri', style: { marginBottom: '8px' } }, ['cx', 'cy', 'cz'].map((k, i) => { const w = numInput(m[k] ?? 0, v => put(k, v, 1), { label: '軸心 ' + 'XYZ'[i] }); w.className += ' ax'; w.dataset.a = 'XYZ'[i]; w.classList.remove('u'); return w; })), nf('ratio', K === 'planet' ? '公轉比' : '轉速比', '圈'), K === 'planet' && nf('spin', '自轉比', '圈'));
+  out.push(h('p', { class: 'note' }, '以主動件轉 1 圈為準，負數為反向。齒輪對可填 -主動齒數/從動齒數。'), h('div', { class: 'acts' }, h('button', { class: 'btn sm', onclick: () => mo.toggle() }, ic('play'), '播放／暫停')));
+  return out.filter(Boolean);
 }
 function appearance(ids) {
   const n = node(ids[0]), put = (k, v) => { commit(() => ids.forEach(i => { const q = node(i); if (v) q[k] = v; else delete q[k]; }), k === 'color' && 'col'); renderProps(); };
@@ -298,7 +316,7 @@ async function pickHoles(id) {
   const n = node(id), base = n.in[0]; let m; try { m = (await apiJson('match', { doc: doc4(), id: base, kind: 'face', refs: [n.p.ref] }))[0]; } catch { /* 忽略 */ } if (!m) return toast('找不到鑽孔面，請重新選取', 'err');
   startSession({ kind: 'face', multi: true, show: [base], hide: id, only: base, hint: '在標示的面上點擊放置孔位', marks: [{ ...m, id: base }], onPick: hit => { if (hit.i !== m.i || hit.item.k !== m.k) return toast('請點擊標示的面'); commit(() => { (node(id).p.points ||= []).push(localPoint(hit, node(id).p.ref)); }); session.dots = (session.dots || []).concat([vp.line(hit.point.toArray(), hit.point.clone().add(new T.Vector3(0, 0, vp.pxSize() * 14)).toArray())]); vp.annotate(session.dots); }, done: () => vp.annotate([]) }); session.marks = [{ ...m, id: base }]; mark();
 }
-function refreshStates() { renderTree(); renderVars(); const n = one(), e = n && S.res.nodes[n.id]?.error; errSlot?.replaceChildren(...(e ? [h('div', { class: 'errbox' }, e)] : [])); }
+function refreshStates() { renderTree(); renderVars(); const n = one(), e = n && (S.res.nodes[n.id]?.error || S.res.nodes[n.id]?.motionError); errSlot?.replaceChildren(...(e ? [h('div', { class: 'errbox' }, e)] : [])); }
 async function stats() {
   const ids = S.sel.length ? selIds() : null, its = vp.items.filter(x => x.mesh && (!ids || ids.includes(x.id))), errs = Object.values(S.res.nodes).filter(r => r.error).length;
   const vol = its.reduce((a, x) => a + x.d.volume, 0), area = its.reduce((a, x) => a + x.d.area, 0), mass = its.reduce((a, x) => a + x.d.volume / 1000 * (MATERIALS[x.mat || ''] || MATERIALS['']).rho, 0), sized = its.some(x => x.mat);
@@ -330,7 +348,7 @@ async function startDlg() {
 async function openFile(f) { if (!await guard()) return; try { const d = await apiJson('unpack', JSON.parse(await f.text())); startDlg.m?.close(); load(d, null, true); } catch (e) { toast(e instanceof SyntaxError ? '這不是有效的 EasyCAD 專案檔' : e.message, 'err'); } }
 async function importFile(f) { if (/\.ecad$/i.test(f.name)) return openFile(f); $('#busy').hidden = false; const b = new FormData(); b.append('file', f); try { const r = await fetch('api/import', { method: 'POST', body: b }), j = await r.json(); if (!r.ok) throw new Error(j.error || '匯入失敗'); const first = !S.doc.nodes.length; add('import', { name: f.name.replace(/\.[^.]+$/, ''), p: j }); if (first) S.fit = true; toast(`已匯入 ${f.name}`, 'ok'); } catch (e) { toast(e.message, 'err'); } $('#busy').hidden = true; }
 function download(blob, name) { const a = h('a', { href: URL.createObjectURL(blob), download: name }); document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 60000); }
-const FMT = [['3mf', '3MF', '3D 列印，保留顏色與單位'], ['blend', 'Blender .blend', '含材質、燈光與攝影機'], ['step', 'STEP', '精確曲面，供其他 CAD 使用'], ['stl', 'STL', '通用列印網格'], ['glb', 'glTF .glb', '網頁與 AR 展示'], ['obj', 'OBJ', '通用網格交換']];
+const FMT = [['3mf', '3MF', '3D 列印，保留顏色與單位'], ['blend', 'Blender .blend', '含材質、燈光、攝影機與動畫'], ['step', 'STEP', '精確曲面，供其他 CAD 使用'], ['stl', 'STL', '通用列印網格'], ['glb', 'glTF .glb', '網頁與 AR 展示'], ['obj', 'OBJ', '通用網格交換']];
 let ex = { f: '3mf', q: 'fine' };
 function exportDlg(onlySel) {
   if (!roots().some(n => n.type !== 'sketch')) { toast('目前沒有可輸出的實體'); return; } const ids = selIds().filter(i => isSolid(i) && !consumed().has(i)); let scope = onlySel && ids.length ? 'sel' : 'all'; const go = h('button', { class: 'btn pri', onclick: run }, ic('export'), '輸出'), cards = h('div', { class: 'fmts' });
@@ -338,7 +356,7 @@ function exportDlg(onlySel) {
   const m = modal({ title: '輸出', body: h('div', { class: 'body' }, cards, fld('檔名', name, 'ex-n'), fld('網格精度', h('select', { onchange: e => { ex.q = e.target.value; } }, [['draft', '草稿'], ['normal', '一般'], ['fine', '精細'], ['ultra', '極精細']].map(([a, b]) => h('option', { value: a, selected: ex.q === a }, b)))), ids.length > 0 && fld('範圍', h('select', { onchange: e => { scope = e.target.value; } }, h('option', { value: 'all' }, '全部可見實體'), h('option', { value: 'sel', selected: scope === 'sel' }, `僅選取的 ${ids.length} 個`)))), foot: [h('button', { class: 'btn', onclick: async () => { const d = await apiJson('pack', S.doc); download(new Blob([JSON.stringify(d)], { type: 'application/json' }), (name.value || S.doc.name) + '.ecad'); m.close(); } }, '專案檔 .ecad'), h('span', { style: { flex: 1 } }), go] });
   async function run() { go.disabled = true; go.lastChild.textContent = '輸出中…'; try { const r = await api('export', { doc: { ...doc4(), name: S.doc.name }, format: ex.f, quality: ex.q, name: name.value, ids: scope === 'sel' ? ids : null }); download(await r.blob(), `${name.value.trim() || S.doc.name}.${ex.f}`); m.close(); toast(`已輸出至 ${decodeURIComponent(r.headers.get('X-Path') || '')}`, 'ok'); } catch (e) { toast(e.message, 'err'); go.disabled = false; go.lastChild.textContent = '輸出'; } }
 }
-function help() { const k = { 'Ctrl+S / O / N': '儲存、開啟、新增', 'Ctrl+Z / Y': '復原、重做', 'Ctrl+點選': '複選物件、面或邊', G: '移動', R: '旋轉', M: '量測', K: '畫草圖', E: '擠出', P: '零件庫', F: '縮放至全部', '1 / 2 / 3 / 0': '前視、右視、上視、等角', H: '顯示或隱藏', 'Ctrl+D': '複製', F2: '重新命名', Del: '刪除', '↑ / ↓': '數值欄微調（Shift ×10、Alt ×0.1）' }; modal({ title: '快捷鍵', body: h('div', { class: 'body' }, h('dl', { class: 'keys' }, Object.entries(k).flatMap(([a, b]) => [h('dt', {}, a), h('dd', {}, b)])), h('p', { class: 'note' }, '所有數值欄都能輸入算式與變數，例如 寬度/2 + 5、sin(30)*10。三角函數使用角度。')) }); }
+function help() { const k = { 'Ctrl+S / O / N': '儲存、開啟、新增', 'Ctrl+Z / Y': '復原、重做', 'Ctrl+點選': '複選物件、面或邊', 空白鍵: '播放或暫停運動', G: '移動', R: '旋轉', M: '量測', K: '畫草圖', E: '擠出', P: '零件庫', F: '縮放至全部', '1 / 2 / 3 / 0': '前視、右視、上視、等角', H: '顯示或隱藏', 'Ctrl+D': '複製', F2: '重新命名', Del: '刪除', '↑ / ↓': '數值欄微調（Shift ×10、Alt ×0.1）' }; modal({ title: '快捷鍵', body: h('div', { class: 'body' }, h('dl', { class: 'keys' }, Object.entries(k).flatMap(([a, b]) => [h('dt', {}, a), h('dd', {}, b)])), h('p', { class: 'note' }, '所有數值欄都能輸入算式與變數，例如 寬度/2 + 5、sin(30)*10。三角函數使用角度。')) }); }
 
 // ================= 工具列 =================
 const tools = {};
@@ -358,13 +376,13 @@ $('#right-actions').append(tb('sun', '', '切換明暗主題', () => setTheme(do
 document.body.append(h('input', { type: 'file', id: 'file-import', accept: '.step,.stp,.stl,.obj,.3mf', hidden: true, onchange: e => { const f = e.target.files[0]; e.target.value = ''; if (f) importFile(f); } }), h('input', { type: 'file', id: 'file-open', accept: '.ecad', hidden: true, onchange: e => { const f = e.target.files[0]; e.target.value = ''; if (f) openFile(f); } }));
 $('#var-tools').append(ibtn('plus', '新增變數', addVar)); $('#btn-home').onclick = startDlg; $('#doc-name').addEventListener('change', e => { const v = e.target.value.trim(); if (v) commit(d => { d.name = v; }); else e.target.value = S.doc.name; }); $('#doc-name').addEventListener('keydown', e => { if (e.key === 'Enter') e.target.blur(); });
 const vb = {}, V = (id, title, fn) => vb[id] = ibtn(id, title, fn), mode = m => { vp.mode = vp.mode === m ? 'shaded' : m; vp.style(); syncTools(); };
-$('#viewbar').append(V('fit', '縮放至全部（F）', () => vp.fit()), V('persp', '透視／正交', () => { vp.setOrtho(vp.cam === vp.persp); syncTools(); }), h('span', { class: 'sep' }), V('shaded', '著色', () => { vp.mode = 'shaded'; vp.style(); syncTools(); }), V('wire', '線框', () => mode('wire')), V('xray', '透視實體', () => mode('xray')), V('edges', '顯示邊線', () => { vp.showEdges = !vp.showEdges; vp.style(); syncTools(); }), V('gridi', '顯示格線', () => { vp.grid.visible = !vp.grid.visible; vp.draw(); syncTools(); }), h('span', { class: 'sep' }), V('move', '移動（G）', () => cmd.move()), V('rotate', '旋轉（R）', () => cmd.rotate()));
+$('#viewbar').append(V('fit', '縮放至全部（F）', () => vp.fit()), V('persp', '透視／正交', () => { vp.setOrtho(vp.cam === vp.persp); syncTools(); }), h('span', { class: 'sep' }), V('shaded', '著色', () => { vp.mode = 'shaded'; vp.style(); syncTools(); }), V('wire', '線框', () => mode('wire')), V('xray', '透視實體', () => mode('xray')), V('edges', '顯示邊線', () => { vp.showEdges = !vp.showEdges; vp.style(); syncTools(); }), V('gridi', '顯示格線', () => { vp.grid.visible = !vp.grid.visible; vp.draw(); syncTools(); }), h('span', { class: 'sep' }), V('move', '移動（G）', () => cmd.move()), V('rotate', '旋轉（R）', () => cmd.rotate()), h('span', { class: 'sep' }), V('play', '播放運動（空白鍵）', () => mo.toggle()));
 // 每面：[法向, 右方, 上方]，以矩陣直接定義，文字方向才會正確
 const VIEWS = { 前: [[0, -1, 0], [1, 0, 0], [0, 0, 1]], 後: [[0, 1, 0], [-1, 0, 0], [0, 0, 1]], 右: [[1, 0, 0], [0, 1, 0], [0, 0, 1]], 左: [[-1, 0, 0], [0, -1, 0], [0, 0, 1]], 上: [[0, 0, 1], [1, 0, 0], [0, 1, 0]], 下: [[0, 0, -1], [1, 0, 0], [0, -1, 0]] };
 for (const [n, [d, r, u]] of Object.entries(VIEWS)) $('#cube').append(h('button', { style: { transform: `matrix3d(${[...r, 0, ...u.map(v => -v), 0, ...d, 0, ...d.map(v => v * 28), 1]})` }, title: n + '視圖', onclick: () => vp.view(d) }, n));
 function syncTools() {
   uB.disabled = !canUndo(); rB.disabled = !canRedo(); const solid = S.doc.nodes.some(n => n.type !== 'sketch'); for (const t of ['fillet', 'chamfer', 'shell', 'hole', 'split', 'scale', 'linear', 'polar', 'mirror', 'group', 'measure', 'section', 'attach']) tools[t].disabled = !solid; const many = roots().filter(n => n.type !== 'sketch').length > 1; for (const t of ['fuse', 'cut', 'common']) tools[t].disabled = !many;
-  tools.measure.classList.toggle('on', !!measuring); tools.section.classList.toggle('on', !$('#section-box').hidden); for (const m of ['shaded', 'wire', 'xray']) vb[m].classList.toggle('on', vp.mode === m); vb.edges.classList.toggle('on', vp.showEdges); vb.gridi.classList.toggle('on', vp.grid.visible); vb.persp.classList.toggle('on', vp.cam === vp.persp); vb.move.classList.toggle('on', gz === 'translate'); vb.rotate.classList.toggle('on', gz === 'rotate');
+  tools.measure.classList.toggle('on', !!measuring); tools.section.classList.toggle('on', !$('#section-box').hidden); for (const m of ['shaded', 'wire', 'xray']) vb[m].classList.toggle('on', vp.mode === m); vb.edges.classList.toggle('on', vp.showEdges); vb.gridi.classList.toggle('on', vp.grid.visible); vb.persp.classList.toggle('on', vp.cam === vp.persp); vb.move.classList.toggle('on', gz === 'translate'); vb.rotate.classList.toggle('on', gz === 'rotate'); vb.play.classList.toggle('on', mo.playing);
 }
 function setTheme(t) { document.documentElement.dataset.theme = t; try { localStorage.setItem('theme', t); } catch { /* 無法記憶時沿用本次設定 */ } vp.style(); if (sk.active) sk.draw(); }
 
@@ -373,7 +391,8 @@ addEventListener('keydown', e => {
   const typing = e.target.matches?.('input:not([type=checkbox]):not([type=range]),textarea,select'), k = e.key.toLowerCase(), c = e.ctrlKey || e.metaKey, go = f => { e.preventDefault(); f(); };
   if (c && k === 's') return go(() => { document.activeElement?.blur?.(); save(e.shiftKey); }); if (c && k === 'o') return go(startDlg); if (c && k === 'n') return go(newDoc); if (typing) { if (k === 'escape') e.target.blur(); return; }
   if (c && k === 'z') return go(e.shiftKey ? doRedo : doUndo); if (c && k === 'y') return go(doRedo); if (c && k === 'd') return go(duplicate); if (c && k === 'a') return go(() => select(roots().map(n => ({ id: n.id })))); if (c || e.altKey) return;
-  if (k === 'escape') return go(() => { if (session) endSession(); else if (measuring) stopMeasure(); else if (gz) setGz(null); else select([]); }); if (k === 'enter' && session?.multi) return go(() => endSession());
+  if (k === 'escape') return go(() => { if (session) endSession(); else if (measuring) stopMeasure(); else if (gz) setGz(null); else if (S.sel.length) select([]); else mo.close(); }); if (k === 'enter' && session?.multi) return go(() => endSession());
+  if (k === ' ') { if (!e.target.matches?.('button')) go(() => mo.toggle()); return; }
   if (e.target.id === 'tree' && (k === 'arrowdown' || k === 'arrowup')) return go(() => { const rs = [...document.querySelectorAll('.row')].map(r => r.dataset.id), i = rs.indexOf(S.sel[0]?.id), n = rs[Math.max(0, Math.min(rs.length - 1, i + (k === 'arrowdown' ? 1 : -1)))]; if (n) select([{ id: n }]); });
   const map = { delete: () => remove(selIds()), backspace: () => remove(selIds()), f2: () => one() && rename(one().id), g: cmd.move, r: cmd.rotate, m: () => !tools.measure.disabled && cmd.measure(), k: () => cmd.sketch(), e: cmd.extrude, p: cmd.library, f: () => vp.fit(), h: () => S.sel.length && toggleVis(), 1: () => vp.view([0, -1, 0]), 2: () => vp.view([1, 0, 0]), 3: () => vp.view([0, 0, 1]), 0: () => vp.fit(null, new T.Vector3(1, -1.25, 0.85)), '?': help }; if (map[k]) go(map[k]);
 });
@@ -381,6 +400,6 @@ addEventListener('dragover', e => e.preventDefault()); addEventListener('drop', 
 addEventListener('beforeunload', e => { if (S.dirty && S.doc.nodes.length && !window.pywebview) e.preventDefault(); });
 
 try { const t = localStorage.getItem('theme'); if (t) document.documentElement.dataset.theme = t; } catch { /* 使用預設主題 */ }
-window.EasyCAD = { S, vp, load, commit, select, cmd, sk, getMesh };
+window.EasyCAD = { S, vp, mo, load, commit, select, cmd, sk, getMesh };
 catalog().then(() => renderProps()).catch(e => toast(e.message, 'err'));
 const q = new URLSearchParams(location.search); load(S.doc); if (q.get('example')) openProject(q.get('example'), true); else if (q.has('file')) apiJson('startup-file').then(d => load(d)).catch(e => toast(e.message, 'err')); else if (!q.has('blank')) startDlg();
