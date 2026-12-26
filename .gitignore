@@ -7,3 +7,4 @@ exports/
 projects/
 __pycache__/
 *.spec
+usage.json

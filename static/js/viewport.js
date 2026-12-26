@@ -258,10 +258,10 @@ export class Viewport {
   line(a, b, color = 0xf08c2e) {
     const l = new LineSegments2(new LineSegmentsGeometry().setPositions([...a, ...b]), new LineMaterial({ color, linewidth: 2.5, depthTest: false, transparent: true })); l.material.resolution.set(this.el.clientWidth, this.el.clientHeight); l.renderOrder = 9; return l;
   }
-  shot(w = 480, h = 320) {
+  shot(w = 480, h = 320, zoom = 1) {
     const hid = [this.grid, this.hi, this.ann, this.gizmo.getHelper()], vis = hid.map(o => o.visible); hid.forEach(o => o.visible = false); if (this.hovered) this.hovered.visible = false;
     const cam = this.persp.clone(), b = this.box(), c = b.isEmpty() ? new T.Vector3() : b.getCenter(new T.Vector3()), r = b.isEmpty() ? 40 : b.getSize(new T.Vector3()).length() / 2;
-    cam.aspect = w / h; const d = r / Math.sin(cam.fov * Math.PI / 360) * 1.0, dir = this.cam.position.clone().sub(this.orbit.target).normalize(); cam.position.copy(c).add(dir.multiplyScalar(d)); cam.near = d / 100; cam.far = d * 10; cam.lookAt(c); cam.updateProjectionMatrix();
+    cam.aspect = w / h; const d = r / Math.sin(cam.fov * Math.PI / 360) * zoom, dir = this.cam.position.clone().sub(this.orbit.target).normalize(); cam.position.copy(c).add(dir.multiplyScalar(d)); cam.near = d / 100; cam.far = d * 10; cam.lookAt(c); cam.updateProjectionMatrix();
     const R = this.renderer, pr = R.getPixelRatio(); R.setPixelRatio(1); R.setSize(w, h, false); R.render(this.scene, cam);
     const url = R.domElement.toDataURL('image/webp', 0.85); R.setPixelRatio(pr); hid.forEach((o, i) => o.visible = vis[i]); if (this.hovered) this.hovered.visible = true; this.resize(); this.render(); return url;
   }

@@ -9,7 +9,7 @@ from pathlib import Path
 import build123d as bd
 import numpy as np
 
-from . import meshio, motion
+from . import bambu, meshio, motion
 from .engine import FeatureError
 from .paths import FROZEN, RES
 
@@ -50,7 +50,7 @@ def collect(ev, ids=None):
     return out
 
 
-def export(ev, fmt, path: Path, ids=None, quality="fine", title="EasyCAD", render=None):
+def export(ev, fmt, path: Path, ids=None, quality="fine", title="EasyCAD", render=None, studio=None):
     if fmt not in FORMATS:
         raise FeatureError(f"不支援的格式：{fmt}")
     if quality not in meshio.QUALITY:
@@ -78,6 +78,11 @@ def export(ev, fmt, path: Path, ids=None, quality="fine", title="EasyCAD", rende
         meshio.write_stl(meshes, path)
     elif fmt == "obj":
         meshio.write_obj(meshes, path)
+    elif fmt == "3mf" and studio:  # 組裝狀態整組置中、貼齊床面
+        lo, hi = np.min([m["v"].min(0) for m in meshes], 0), np.max([m["v"].max(0) for m in meshes], 0)
+        for m in meshes:
+            m["v"] = m["v"] + [bambu.BED[0] / 2 - (lo[0] + hi[0]) / 2, bambu.BED[1] / 2 - (lo[1] + hi[1]) / 2, -lo[2]]
+        bambu.write([meshes], path, title, **studio)
     elif fmt == "3mf":
         meshio.write_3mf(meshes, path, title)
     elif fmt == "glb":

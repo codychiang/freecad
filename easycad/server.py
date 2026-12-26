@@ -8,13 +8,13 @@ import time
 from urllib.parse import quote, urlparse
 
 from fastapi import FastAPI, File, Request, UploadFile
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from . import __version__, exporter, library, meshio, motion, sketch
-from .engine import BLOBS, LOCK, LRU, Evaluator, FeatureError, describe_edge, describe_face, load_blob, match_ref
+from . import __version__, ai, ai_agy, ai_claude, assembly, bambu, exporter, library, meshio, motion, sketch
+from .engine import BLOBS, LOCK, LRU, PROGRESS, Evaluator, FeatureError, describe_edge, describe_face, load_blob, match_ref
 from .expr import ExprError, resolve_params
-from .paths import EXAMPLES, EXPORTS, PROJECTS, STATIC
+from .paths import DATA, EXAMPLES, EXPORTS, PROJECTS, STATIC
 
 app = FastAPI(title="EasyCAD", docs_url=None, redoc_url=None, openapi_url=None)
 SHAPES, MESHES = LRU(1500), LRU(300)
@@ -51,7 +51,7 @@ def matrix(loc):
 
 @app.get("/api/info")
 def info():
-    return {"version": __version__, "formats": exporter.FORMATS, "exports": str(EXPORTS), "projects": str(PROJECTS)}
+    return {"version": __version__, "formats": exporter.FORMATS, "exports": str(EXPORTS), "projects": str(PROJECTS), "studio": bool(bambu.profiles()), "skin": bambu.SKIN, "filaments": bambu.CMYKW}
 
 
 @app.post("/api/rebuild")
@@ -60,7 +60,7 @@ def rebuild(body: dict):
     doc, show = body["doc"], set(body.get("show") or [])
     with LOCK:
         ev = Evaluator(doc).run()
-        out = {}
+        out, asm = {}, {}
         for nid, node in ev.nodes.items():
             r = out[nid] = {}
             if nid in ev.errors:
@@ -73,13 +73,65 @@ def rebuild(body: dict):
                 r["plane"] = {"o": [*v.plane.origin], "x": [*v.plane.x_dir], "y": [*v.plane.y_dir], "z": [*v.plane.z_dir]}
             if nid in show and v.local is not None:
                 r["parts"] = []
-                for h, s, loc, color, name in ev.parts(nid):
+                for (h, s, loc, color, name), leaf in zip(ev.parts(nid), assembly.leaves(ev, nid)):
                     SHAPES.put(h, s)
-                    r["parts"].append({"h": h, "m": matrix(loc), "c": color})
+                    r["parts"].append({"h": h, "m": matrix(loc), "c": color, "u": leaf})
+                    if leaf not in asm:
+                        asm[leaf] = assembly.info(ev, leaf)
         motions, errs, turns = motion.collect(ev)
         for nid, e in errs.items():
             out[nid]["motionError"] = e
-    return {"nodes": out, "motion": motions, "turns": turns, "params": ev.env, "paramErrors": ev.param_errors, "ms": round((time.perf_counter() - t0) * 1000)}
+    return {"nodes": out, "asm": asm, "motion": motions, "turns": turns, "params": ev.env, "paramErrors": ev.param_errors, "ms": round((time.perf_counter() - t0) * 1000)}
+
+
+@app.post("/api/interference")
+def interference(body: dict):
+    """顯示中的零件兩兩是否重疊（組裝狀態）。"""
+    with LOCK:
+        ev = Evaluator(body["doc"]).run()
+        used, items = ev.consumed(), []
+        for nid, n in ev.nodes.items():
+            if nid in used or nid in ev.errors or n["type"] == "sketch" or not n.get("visible", True):
+                continue
+            for leaf, (_, s, loc, _, name) in zip(assembly.leaves(ev, nid), ev.parts(nid)):
+                q = s.moved(loc)
+                b = q.bounding_box()
+                src = ev.nodes[assembly.source(ev, leaf)]
+                cat = library.PARTS.get((src.get("p") or {}).get("part"), {}).get("cat") if src["type"] == "part" else None
+                items.append((nid, ev.nodes[leaf].get("name", name), q, [*b.min], [*b.max], cat in ("螺絲", "螺帽")))
+        out = []
+        for i, (a, an, s, lo, hi, f) in enumerate(items):
+            PROGRESS.update(step="檢查干涉", name=an, i=i, n=len(items))
+            for b, bn, q, lo2, hi2, g in items[:i]:
+                if any(min(hi[k], hi2[k]) - max(lo[k], lo2[k]) < .01 for k in range(3)):
+                    continue
+                c = s.intersect(q)
+                v = sum(x.volume for x in c) if isinstance(c, (list, tuple)) else c.volume if c else 0
+                if v > .01:
+                    out.append({"a": b, "b": a, "an": bn, "bn": an, "v": round(v, 3), "thread": bool(f or g) and v < .2 * min(s.volume, q.volume)})
+    return {"count": len(items), "pairs": sorted(out, key=lambda r: (r["thread"], -r["v"]))[:200]}
+
+
+@app.post("/api/print")
+def print_layout(body: dict):
+    """列印排版：各零件在列印床上的位置與外購清單。"""
+    with LOCK:
+        ev = Evaluator(body["doc"]).run()
+        us, buy, plates, bed = assembly.layout(ev, body.get("bed") or (220, 220), tower=bambu.TOWER if body.get("tower") else None)
+        us_list = assembly.units(ev)[0] if ev.doc.get("whole") else us
+        items = []
+        for u in us:
+            for h, s, m, c in u["parts"]:
+                SHAPES.put(h, s)
+                items.append({"id": u["id"], "h": h, "m": (u["T"] @ m).T.ravel().tolist(), "c": c, "mat": ev.nodes[u["id"]].get("material"), "plate": u["plate"]})
+    return {"items": items, "plates": plates, "bed": bed, "buy": buy, "list": assembly.choices(ev, us_list, buy), "whole": bool(ev.doc.get("whole")),
+            "units": [{"id": u["id"], "name": u["name"], "size": u["size"].round(2).tolist(), "plate": u["plate"], "support": bool(u["support"]), "over": u["over"], "tight": u["tight"]} for u in us]}
+
+
+@app.get("/api/progress")
+async def progress():
+    """目前計算到哪一步；不取鎖，計算中也能回應。"""
+    return PROGRESS
 
 
 @app.get("/api/mesh/{h}")
@@ -90,6 +142,7 @@ def mesh(h: str):
             s = SHAPES.hit(h)
             if s is None:
                 return JSONResponse({"error": "網格已過期"}, 404)
+            PROGRESS.update(step="產生畫面", name="網格", i=0, n=0)
             m = meshio.display_mesh(s)
             MESHES.put(h, m)
     return JSONResponse(m, headers={"Cache-Control": "max-age=86400"})
@@ -215,23 +268,63 @@ def write_atomic(path, text):
     os.replace(tmp, path)
 
 
-def entry(p):
-    d = json.loads(p.read_text(encoding="utf-8"))
-    return {"name": p.stem, "title": d.get("name", p.stem), "desc": d.get("desc", ""), "thumb": d.get("thumb"),
-            "count": len(d.get("nodes", [])), "mtime": p.stat().st_mtime}
+ENTRIES = {}
+USAGE = DATA / "usage.json"
+
+
+def usage():
+    try:
+        u = json.loads(USAGE.read_text(encoding="utf-8"))
+        return {"recent": [q for q in u["recent"] if isinstance(q, dict)][:30], "cats": {str(k): int(v) for k, v in u["cats"].items()}}
+    except (OSError, ValueError, KeyError, AttributeError, TypeError):
+        return {"recent": [], "cats": {}}
+
+
+@app.post("/api/usage")
+def usage_add(body: dict):
+    """記錄開啟過的範例／專案與類別次數，只存在本機。body 可含 name、example、cat、clear。"""
+    u = {"recent": [], "cats": {}} if body.get("clear") else usage()
+    if body.get("name"):
+        q = {"name": str(body["name"])[:200], "example": bool(body.get("example"))}
+        u["recent"] = [q, *(r for r in u["recent"] if r != q)][:30]
+    if body.get("cat"):
+        k = str(body["cat"])[:60]
+        u["cats"][k] = u["cats"].get(k, 0) + 1
+    write_atomic(USAGE, json.dumps(u, ensure_ascii=False))
+    return u
+
+
+def entry(p, example=False):
+    """專案清單的一列；內容依修改時間快取，縮圖另由 /api/thumb 提供。"""
+    mt = p.stat().st_mtime
+    if ENTRIES.get(p, (0,))[0] != mt:
+        d = json.loads(p.read_text(encoding="utf-8"))
+        ENTRIES[p] = (mt, {"name": p.stem, "title": d.get("name", p.stem), "desc": d.get("desc", ""), "cat": d.get("cat", ""), "count": len(d.get("nodes", [])), "mtime": mt,
+                           "thumb": f"api/thumb/{quote(p.stem)}?example={str(example).lower()}&v={int(mt * 1000)}" if d.get("thumb") else None})
+    return ENTRIES[p][1]
 
 
 @app.get("/api/projects")
 def projects():
-    def scan(folder):
+    def scan(folder, example=False):
         out = []
         for p in folder.glob("*.ecad"):
             try:
-                out.append(entry(p))
+                out.append(entry(p, example))
             except (ValueError, OSError):
                 continue
         return out
-    return {"projects": sorted(scan(PROJECTS), key=lambda e: -e["mtime"]), "examples": sorted(scan(EXAMPLES), key=lambda e: e["name"])}
+    return {"usage": usage(), "projects": sorted(scan(PROJECTS), key=lambda e: -e["mtime"]),
+            "examples": sorted(scan(EXAMPLES, True), key=lambda e: (int(e["name"].split("-")[0]) if e["name"].split("-")[0].isdigit() else 9999, 1 if "一體列印" in e["name"] else 0, e["name"]))}
+
+
+@app.get("/api/thumb/{name}")
+def thumb(name: str, example: bool = False):
+    p = (EXAMPLES if example else PROJECTS) / (exporter.safe_name(name) + ".ecad")
+    m = re.fullmatch(r"data:(image/(?:png|webp|jpeg));base64,(.+)", (json.loads(p.read_text(encoding="utf-8")).get("thumb") or "") if p.exists() else "", re.S)
+    if not m:
+        return JSONResponse({"error": "沒有縮圖"}, 404)
+    return Response(base64.b64decode(m[2]), media_type=m[1], headers={"Cache-Control": "max-age=31536000, immutable"})
 
 
 @app.get("/api/projects/{name}")
@@ -247,8 +340,26 @@ def project_save(name: str, doc: dict, overwrite: bool = True):
     p = project_path(name)
     if p.exists() and not overwrite:
         return JSONResponse({"error": "同名專案已存在", "exists": True}, 409)
+    if p.exists():  # 保留前一版，最多 20 份
+        old = PROJECTS / ".history" / p.stem
+        old.mkdir(parents=True, exist_ok=True)
+        os.replace(p, old / f"{int(time.time() * 1000)}.ecad")
+        for q in sorted(old.glob("*.ecad"))[:-20]:
+            q.unlink()
     write_atomic(p, json.dumps(pack(doc), ensure_ascii=False))
     return {"name": p.stem}
+
+
+@app.get("/api/history/{name}")
+def history(name: str, v: str = ""):
+    """專案的舊版本清單；指定 v 時回傳該版內容。"""
+    old = PROJECTS / ".history" / exporter.safe_name(name)
+    if v:
+        p = old / f"{v}.ecad"
+        if not re.fullmatch(r"\d+", v) or not p.exists():
+            return JSONResponse({"error": "找不到這個版本"}, 404)
+        return unpack(json.loads(p.read_text(encoding="utf-8")))
+    return [{"id": p.stem, "t": int(p.stem) / 1000, "count": entry(p)["count"]} for p in sorted(old.glob("*.ecad"), reverse=True)]
 
 
 @app.delete("/api/projects/{name}")
@@ -321,10 +432,109 @@ def export(body: dict):
     fmt, title = body["format"], exporter.safe_name(body.get("name") or body["doc"].get("name"))
     if fmt not in exporter.FORMATS:
         raise FeatureError("不支援的格式")
+    studio = body.get("studio") if fmt == "3mf" else None
+    if studio is not None:
+        skin = str(studio.get("skin") or bambu.SKIN)
+        if not re.fullmatch(r"#[0-9a-fA-F]{6}", skin):
+            raise FeatureError("膚色格式不正確")
+        studio = {"nozzle": str(studio.get("nozzle")), "skin": skin, "support": bool(studio.get("support", True))}
     with LOCK:
         ev = Evaluator(body["doc"]).run()
-        path = exporter.export(ev, fmt, EXPORTS / f"{title}.{fmt}", body.get("ids"), body.get("quality", "fine"), title)
+        if body.get("bed"):
+            path = assembly.export_print(ev, fmt, EXPORTS / f"{title}.{fmt}", body["bed"], body.get("quality", "fine"), body.get("ids"), title, studio)
+        else:
+            path = exporter.export(ev, fmt, EXPORTS / f"{title}.{fmt}", body.get("ids"), body.get("quality", "fine"), title, studio=studio)
     return FileResponse(path, filename=path.name, media_type="application/octet-stream", headers={"X-Path": quote(str(path))})
+
+
+@app.get("/api/ai/config")
+def ai_get_config():
+    return ai.public_config()
+
+
+@app.put("/api/ai/config")
+def ai_put_config(body: dict):
+    return ai.save_config(
+        body.get("api_key"),
+        body.get("model"),
+        body.get("provider"),
+        body.get("ag_model"),
+        body.get("claude_model"),
+    )
+
+
+@app.post("/api/ai/login")
+def ai_login(body: dict | None = None):
+    pv = (body or {}).get("provider") or ai.public_config()["provider"]
+    if pv in ("agy", "antigravity"):
+        ai_agy.login()
+    else:
+        ai_claude.login()
+    return {"ok": True}
+
+
+@app.post("/api/ai/install")
+def ai_install():
+    ai_agy.install()
+    return {"ok": True}
+
+
+@app.get("/api/ai/recheck")
+def ai_recheck():
+    ai_agy.status(fresh=True)
+    ai_claude.status(fresh=True)
+    return ai.public_config()
+
+
+@app.post("/api/ai/cancel")
+def ai_cancel():
+    ai_agy.cancel()
+    ai_claude.cancel()
+    return {"ok": True}
+
+
+@app.post("/api/ai/generate")
+def ai_generate(body: dict):  # 設計要數分鐘，不佔用計算鎖；驗證時才各自上鎖
+    return ai.generate(
+        cat=body.get("cat") or "random",
+        prompt=body.get("prompt") or "",
+        complexity=body.get("complexity") or "high",
+        whole=bool(body.get("whole")),
+        save_example=bool(body.get("save_example")),
+        model=body.get("model"),
+    )
+
+
+@app.post("/api/ai/modify")
+def ai_modify(body: dict):
+    return ai.modify(body["doc"], body.get("prompt") or "", model=body.get("model"))
+
+
+@app.post("/api/ai/generate_dual")
+def ai_generate_dual(body: dict):
+    return ai.generate_dual(
+        cat=body.get("cat") or "random",
+        prompt=body.get("prompt") or "",
+        complexity=body.get("complexity") or "high",
+        whole=bool(body.get("whole")),
+        ag_model=body.get("ag_model"),
+        claude_model=body.get("claude_model"),
+    )
+
+
+@app.post("/api/ai/modify_dual")
+def ai_modify_dual(body: dict):
+    return ai.modify_dual(
+        body["doc"],
+        body.get("prompt") or "",
+        ag_model=body.get("ag_model"),
+        claude_model=body.get("claude_model"),
+    )
+
+
+@app.post("/api/ai/save_example")
+def ai_save_example(body: dict):
+    return {"saved": ai.save_as_example(body["doc"])}
 
 
 app.mount("/", StaticFiles(directory=STATIC, html=True), name="static")

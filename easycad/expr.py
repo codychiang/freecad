@@ -1,5 +1,6 @@
 """安全的算式求值：只允許數字、變數、四則運算與數學函式。"""
 import ast
+import functools
 import math
 import operator
 
@@ -25,6 +26,7 @@ class ExprError(ValueError):
     pass
 
 
+@functools.lru_cache(4096)
 def _parse(text):
     try:
         return ast.parse(text.strip().replace("^", "**"), mode="eval").body

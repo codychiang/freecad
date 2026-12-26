@@ -1,5 +1,6 @@
 // 文件狀態、復原/重做、與後端重建
 import { toast } from './ui.js';
+import { withProgress } from './progress.js';
 export const S = {
   doc: { name: '未命名零件', params: [], nodes: [] },
   res: { nodes: {}, params: {}, paramErrors: {} },
@@ -21,6 +22,10 @@ export async function api(path, body, method) {
 export const apiJson = async (...a) => (await api(...a)).json();
 
 export const node = id => S.doc.nodes.find(n => n.id === id);
+export const layers = () => S.doc.layers || [];
+export const layerOf = id => layers().find(l => l.id === id);
+export const isVisible = n => !!n && n.visible !== false && (!n.layer || layerOf(n.layer)?.visible !== false);
+export const isLocked = n => !!(n?.layer && layerOf(n.layer)?.locked);
 export const consumed = () => new Set(S.doc.nodes.flatMap(n => n.in || []));
 export const roots = () => { const c = consumed(); return S.doc.nodes.filter(n => !c.has(n.id)); };
 export const parentsOf = id => S.doc.nodes.filter(n => (n.in || []).includes(id));
@@ -58,12 +63,14 @@ export function load(doc, file = null, dirty = false) {
 
 let seq = 0, timer = null, running = false, again = false;
 export function rebuild(delay = 90) { clearTimeout(timer); timer = setTimeout(run, delay); }
-async function run() {
+export const building = () => !!timer || running; // 尚有未完成的重建
+const run = () => { timer = null; return withProgress('', work); };
+async function work() {
   if (running) { again = true; return; }
   running = true;
   const my = ++seq, spin = setTimeout(() => emit('busy', true), 250);
   try {
-    const show = [...roots().filter(n => n.visible !== false).map(n => n.id), ...S.extraShow()];
+    const show = [...roots().filter(n => isVisible(n)).map(n => n.id), ...S.extraShow()];
     const r = await apiJson('rebuild', { doc: { params: S.doc.params, nodes: S.doc.nodes }, show });
     if (my === seq && !again) { S.res = r; await Promise.all(listeners.result.map(f => f(r))); }
   } catch (e) { toast(e.message, 'err'); }

@@ -23,6 +23,7 @@
 <main>
   <aside id="left">
     <section class="panel grow"><h2>模型樹<span id="tree-tools"></span></h2><div id="tree" role="tree" tabindex="0"></div></section>
+    <section class="panel" id="layers-panel"><h2>圖層<span id="layer-tools"></span></h2><div id="layers"></div></section>
     <section class="panel" id="vars-panel"><h2>設計變數<span id="var-tools"></span></h2><div id="vars"></div></section>
   </aside>
   <div id="stage">
@@ -31,7 +32,7 @@
     <div id="viewbar"></div>
     <div id="motion-box" role="group" aria-label="運動播放" hidden></div>
     <div id="hint" role="status"></div>
-    <div id="section-box" hidden></div>
+    <div id="dock"><div id="mode-tabs" class="seg" role="group" aria-label="檢視模式" hidden></div><div id="mode-box" hidden></div><div id="section-box" hidden></div></div>
     <div id="empty"></div>
     <div id="sketch" hidden></div>
     <div id="busy" hidden><i></i><span>計算中</span></div>

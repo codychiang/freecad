@@ -2,13 +2,22 @@
 
 ratio 為驅動件每轉 1 圈時的圈數（負數反向）。
 rotate：繞指定軸心旋轉。planet：各實體繞軸心公轉 ratio 圈，同時自轉 spin 圈（對靜止座標）。
-slide：沿軸向往復，行程 stroke，每圈 ratio 次。
+slide：沿軸向往復，行程 stroke，每圈 ratio 次。swing：繞軸心來回擺動 angle 度，每圈 ratio 次。
+path（公式運動）：以圈數 t、角度 q=360*t 寫出位置 x、y、z 與轉角 a（度），let 可先定義中間變數，
+每 turns 圈重複；畫面上的位置為 t=0。用於連桿、間歇機構等非正弦運動。
+slide 與 swing 的位移為 (1 - cos)/2，phase 為起始相位（圈），畫面上的位置即該相位的位置。
 """
-from .expr import ExprError
+import math
+
+import numpy as np
+
+from .expr import ExprError, evaluate
 
 AXES = {"x": (1.0, 0.0, 0.0), "y": (0.0, 1.0, 0.0), "z": (0.0, 0.0, 1.0)}
-KINDS = ("rotate", "planet", "slide")
+KINDS = ("rotate", "planet", "slide", "swing", "path")
 MAX_TURNS = 60
+STEPS = 120  # 公式運動每圈取樣數；播放與 Blender 都在樣本間線性內插
+_TABLE = {}
 
 
 def kind_of(node):
@@ -24,6 +33,40 @@ def _pivot(shape, loc, axis):
     return o if inside else [(p + q) / 2 for p, q in zip(lo, hi)]
 
 
+def _sample(let, exprs, turns, env):
+    """公式運動的樣本表 [[dx, dy, dz, 度], …]，相對於 t=0，共 turns*STEPS+1 列。"""
+    key = (let, exprs, turns, tuple(sorted(env.items())))
+    if key in _TABLE:
+        return _TABLE[key]
+    ek = (let, turns, key[3])
+    if ek not in _TABLE:
+        rows = []
+        lines = [s.split("=", 1) for s in let.replace("\n", ";").split(";") if s.strip()]
+        if any(len(q) != 2 or not q[0].strip().isidentifier() for q in lines):
+            raise ExprError("中間變數請寫成「名稱=算式」，以分號隔開")
+        for i in range(turns * STEPS + 1):
+            e = {**env, "t": i / STEPS, "q": 360 * i / STEPS}
+            for n, x in lines:
+                e[n.strip()] = evaluate(x, e)
+            rows.append(e)
+        _TABLE[ek] = rows
+    v = np.array([[evaluate(x, e) for x in exprs] for e in _TABLE[ek]], float)
+    v[:, 3] = np.unwrap(v[:, 3], period=360)
+    v -= v[0]
+    if np.abs(v[-1, :3]).max() > 1e-3 or abs(math.remainder(v[-1, 3], 360)) > 1e-3:
+        raise ExprError(f"第 {turns} 圈沒有回到起點，請調整「幾圈重複」")
+    while len(_TABLE) > 400:
+        _TABLE.pop(next(iter(_TABLE)))
+    _TABLE[key] = out = v.round(5).tolist()
+    return out
+
+
+def sample_at(m, t):
+    x = (t % m["turns"]) * STEPS
+    i = min(int(x), len(m["s"]) - 2)
+    return [a + (b - a) * (x - i) for a, b in zip(m["s"][i], m["s"][i + 1])]
+
+
 def resolve(ev, nid, parts):
     """回傳 {kind, axis, c, ratio, spin?, pivots?, stroke?}；未設定則 None。"""
     m = ev.nodes[nid].get("motion")
@@ -31,20 +74,66 @@ def resolve(ev, nid, parts):
     if not kind:
         return None
     axis = m.get("axis") if m.get("axis") in AXES else "z"
+    if kind == "path":
+        turns = max(1, min(MAX_TURNS, round(ev.num(m, "turns", 1))))
+        exprs = tuple(str(m.get(k) if m.get(k) not in (None, "") else 0) for k in "xyza")
+        return {"kind": kind, "axis": axis, "c": [ev.num(m, k, 0) for k in ("cx", "cy", "cz")], "turns": turns, "s": _sample(str(m.get("let") or ""), exprs, turns, ev.env)}
     out = {"kind": kind, "axis": axis, "c": [ev.num(m, k, 0) for k in ("cx", "cy", "cz")], "ratio": ev.num(m, "ratio", 1)}
     if kind == "planet":
         out["spin"] = ev.num(m, "spin", 1)
         out["pivots"] = [_pivot(s, loc, axis) for _, s, loc, *_ in parts]
     if kind == "slide":
         out["stroke"] = ev.num(m, "stroke", 20)
+    if kind == "swing":
+        out["angle"] = ev.num(m, "angle", 30)
+    if kind in ("slide", "swing"):
+        out["phase"] = ev.num(m, "phase", 0)
     return out
+
+
+def wave(m, t):
+    """往復量（相對於起始位置，滿行程為 1）"""
+    f = lambda x: (1 - math.cos(math.tau * x)) / 2
+    return f(m["ratio"] * t + m["phase"]) - f(m["phase"])
+
+
+def pose(m, k, t):
+    """零件 k 在主動件 t 圈時的世界變換 4x4；與 static/js/motion.js 的 poseAt 相同。"""
+    i = "xyz".index(m["axis"])
+
+    def about(c, turns):
+        a, b, q = (i + 1) % 3, (i + 2) % 3, turns * math.tau
+        M = np.eye(4)
+        M[a, a] = M[b, b] = math.cos(q)
+        M[b, a], M[a, b] = math.sin(q), -math.sin(q)
+        M[:3, 3] = np.array(c) - M[:3, :3] @ c
+        return M
+    if m["kind"] == "path":
+        *d, a = sample_at(m, t)
+        M = about(m["c"], a / 360)
+        M[:3, 3] += d
+        return M
+    if m["kind"] == "slide":
+        M = np.eye(4)
+        M[i, 3] = m["stroke"] * wave(m, t)
+        return M
+    if m["kind"] == "swing":
+        return about(m["c"], m["angle"] / 360 * wave(m, t))
+    if m["kind"] == "rotate":
+        return about(m["c"], m["ratio"] * t)
+    p = np.array(m["pivots"][k])
+    q = (about(m["c"], m["ratio"] * t) @ [*p, 1])[:3]
+    M = about(p, m["spin"] * t)
+    M[:3, 3] += q - p
+    return M
 
 
 def period(motions):
     """所有零件同時回到起點所需的驅動圈數；太長或無法整除時回傳 None。"""
+    motions = list(motions)
     r = [m[k] for m in motions for k in ("ratio", "spin") if k in m]
     for n in range(1, MAX_TURNS + 1):
-        if all(abs(x * n - round(x * n)) < 1e-6 for x in r):
+        if all(abs(x * n - round(x * n)) < 1e-6 for x in r) and all(n % m["turns"] == 0 for m in motions if "turns" in m):
             return n
     return None
 

@@ -3,6 +3,7 @@ import json, math, re, sys, time, traceback
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 from _browser import app, settle
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 args = sys.argv[1:]
 shots = Path(args.pop(args.index("--shots") + 1)) if "--shots" in args else None
@@ -36,7 +37,7 @@ def flow_modify(u):
     """方塊→點選邊圓角→薄殼→鑽孔→復原"""
     pg = u.pg; u.tool("方塊"); assert near(u.vol(), 24000)
     u.field("長 X", "60"); assert near(u.vol(), 36000)
-    pg.click("#var-tools button"); pg.keyboard.type("寬"); pg.keyboard.press("Tab"); pg.locator("#vars .var input").nth(1).fill("20*2"); settle(pg)
+    pg.click("#var-tools button[aria-label='新增變數']"); pg.keyboard.type("寬"); pg.keyboard.press("Tab"); pg.locator("#vars .var input").nth(1).fill("20*2"); settle(pg)
     pg.click(".row:has-text('方塊')"); u.field("寬 Y", "寬 + 0"); assert near(u.vol(), 48000), u.vol(); u.fit()
     u.world(30, -20, 10); assert pg.evaluate("EasyCAD.S.sel[0].sub.kind") == "edge", "edge pick"
     u.tool("圓角"); u.field("半徑", 5); v = u.vol(); assert near(v, 48000 - (25 - math.pi * 25 / 4) * 20), v
@@ -96,12 +97,12 @@ def flow_library(u):
 def flow_files(u):
     """儲存、重開、匯出全部格式、匯入、量測、剖面、主題"""
     pg = u.pg; pg.goto(pg.url.split("?")[0] + "?example=1-步進馬達支架"); pg.wait_for_function("window.EasyCAD?.vp.items.length>0"); v = u.vol(); pg.keyboard.press("Control+s"); pg.fill(".dlg input", "測試/專案"); pg.keyboard.press("Enter"); pg.wait_for_selector(".toast.ok"); assert not pg.evaluate("EasyCAD.S.dirty")
-    pg.click("#btn-home"); pg.wait_for_selector(".rc"); u.shot("start"); pg.click(".rc button"); pg.wait_for_selector(".modal", state="detached"); assert near(u.vol(), v)
+    pg.click("#btn-home"); pg.wait_for_selector(".rc"); u.shot("start"); pg.click(".rc:has-text('測試') button"); pg.wait_for_selector(".modal", state="detached"); assert near(u.vol(), v)
     sizes = {}
     for f, name in (("3mf", "3MF"), ("blend", "Blender .blend"), ("step", "STEP"), ("stl", "STL"), ("glb", "glTF .glb"), ("obj", "OBJ")):
         pg.click("#right-actions .pri"); pg.click(f".fmt:has(b:text-is('{name}'))")
         if f == "blend": u.shot("export")
-        if f == "stl": pg.select_option(".dlg select", "draft")
+        if f == "stl": pg.select_option(".dlg .fld:has(label:text-is('網格精度')) select", "draft")
         with pg.expect_download(timeout=40000) as d: pg.click(".dlg footer .pri")
         sizes[f] = Path(d.value.path()).stat().st_size; assert d.value.suggested_filename.endswith("." + f); pg.wait_for_selector(".modal", state="detached")
         if f in ("step", "stl"): d.value.save_as(DATA / f"i.{f}")
@@ -134,6 +135,94 @@ def flow_motion(u):
     pg.keyboard.press("Escape"); pg.evaluate("EasyCAD.select([{id:EasyCAD.S.doc.nodes[1].id}])"); settle(pg); pg.evaluate("document.activeElement.blur()"); pg.keyboard.press("Delete"); settle(pg); assert pg.evaluate("EasyCAD.S.doc.nodes[0].motion.kind") == "rotate"
 
 
+def flow_assembly(u):
+    """分解、組裝、列印排版與輸出"""
+    pg = u.pg; M = "EasyCAD.vp.items.map(x=>[...x.g.matrix.elements])"
+    B = "(()=>{const m=new Map();for(const x of EasyCAD.vp.items){const V=x.g.position.constructor,b=x.d.bbox;for(let i=0;i<8;i++){const p=new V(b[i&1][0],b[i>>1&1][1],b[i>>2][2]).applyMatrix4(x.g.matrix).toArray(),q=m.get(x.u)||[[1e9,1e9,1e9],[-1e9,-1e9,-1e9]];m.set(x.u,[q[0].map((v,k)=>Math.min(v,p[k])),q[1].map((v,k)=>Math.max(v,p[k]))])}}return [...m.values()]})()"
+    for k, name in ((1, "1-步進馬達支架"), (3, "3-樹莓派外殼"), (2, "2-行星齒輪減速機")):
+        pg.goto(u.pg.url.split("?")[0] + "?example=" + name); pg.wait_for_function("window.EasyCAD?.vp.items.length>4"); settle(pg); rest = pg.evaluate(M)
+        pg.click("#mode-tabs button:has-text('分解')"); pg.wait_for_timeout(1100); u.shot(f"explode{k}"); b = pg.evaluate(B)
+        for i, p in enumerate(b):
+            for q in b[:i]: assert any(p[1][a] < q[0][a] + .01 or q[1][a] < p[0][a] + .01 for a in range(3)), (name, p, q)
+        if k == 1:  # 馬達在支架板後方，須往後退而不是穿過板子
+            o = pg.evaluate("Object.fromEntries([...EasyCAD.asm.off].map(([u,v])=>[EasyCAD.S.doc.nodes.find(n=>n.id===u).name,v.y]))"); y = {n: v for n, v in o.items()}; assert y["步進馬達"] > 0 > y["同步帶輪"] > min(v for n, v in y.items() if "螺絲" in n), o
+        pg.click("#mode-tabs button:has-text('組裝')"); pg.wait_for_timeout(1100); assert pg.evaluate(M) == rest, name
+        pg.click("#mode-tabs button:has-text('列印')"); settle(pg); pg.wait_for_timeout(600); u.shot(f"print{k}"); assert "勾選要列印" in pg.inner_text("#mode-box")
+    assert "列印 6 件" in pg.inner_text("#mode-box") and pg.evaluate("EasyCAD.vp.items.length") == 6 and not pg.evaluate("EasyCAD.S.dirty")
+    pg.select_option("#mode-box select", "180"); settle(pg); pg.wait_for_timeout(500); assert "分 2 盤" in pg.inner_text("#mode-box"), pg.inner_text("#mode-box"); u.shot("plates")
+    for ext in ("zip", "3mf"):
+        if ext == "3mf": pg.select_option("#mode-box select", "256"); settle(pg)
+        pg.click("#mode-box button:has-text('輸出列印檔')"); assert pg.input_value("#ex-w") == "print"
+        if ext == "zip" and pg.locator("#ex-p").count(): pg.select_option("#ex-p", "std")
+        with pg.expect_download() as d: pg.click(".dlg footer .pri")
+        assert d.value.suggested_filename.endswith("." + ext), d.value.suggested_filename; pg.wait_for_selector(".modal", state="detached")
+    pg.click(".row:has-text('行星架')"); settle(pg); pg.select_option("#mk-make", "buy"); settle(pg); pg.wait_for_timeout(400); assert "列印 5 件" in pg.inner_text("#mode-box"); pg.click("button[aria-label^='復原']"); settle(pg); pg.wait_for_timeout(400); assert "列印 6 件" in pg.inner_text("#mode-box")
+    pg.evaluate("document.activeElement.blur()"); pg.keyboard.press("Space"); pg.wait_for_timeout(900); assert pg.evaluate("EasyCAD.asm.mode==='asm' && EasyCAD.mo.playing && EasyCAD.vp.items.length>7")
+    pg.click("#mode-tabs button:has-text('分解')"); pg.wait_for_timeout(900); assert not pg.evaluate("EasyCAD.mo.playing"); pg.keyboard.press("m"); pg.wait_for_timeout(300); assert pg.evaluate("EasyCAD.asm.mode") == "asm" and pg.evaluate(M) == rest
+    pg.keyboard.press("Escape"); pg.click("#mode-tabs button:has-text('列印')"); settle(pg); u.tool("剖面"); pg.wait_for_timeout(200); u.shot("dock"); pg.evaluate("EasyCAD.load({name:'x',nodes:[]})"); settle(pg); assert not pg.is_visible("#mode-tabs") and not pg.is_visible("#mode-box")
+
+
+def flow_examples(u):
+    """範例圖庫分類、全部可開啟、畫面姿態與核心一致、外購件改印"""
+    from easycad import motion
+    from easycad.engine import Evaluator
+    pg = u.pg; root = Path(__file__).resolve().parent.parent / "examples"; base = pg.url.split("?")[0]
+    files = sorted(root.glob("*.ecad"), key=lambda p: int(p.name.split("-")[0]))
+    pg.goto(base); pg.wait_for_selector(".tile"); pg.wait_for_timeout(400); u.shot("gallery"); cats = pg.locator(".start .cats button").all_inner_texts()
+    pg.click(".start .cats button:has-text('全部')"); pg.wait_for_function("n=>document.querySelectorAll('.ex').length===n", arg=len(files)); assert len(files) == 521 and len(cats) >= 12, (len(files), cats)
+    pg.click(".start .cats button:has-text('齒輪機構')"); pg.wait_for_timeout(300); n = pg.locator(".ex").count(); assert 0 < n < 100, n
+    pg.fill(".start .search input", "行星齒輪減速機"); pg.wait_for_timeout(400); pg.locator(".ex").first.click(); pg.wait_for_selector(".modal", state="detached"); settle(pg); pg.click("#btn-home"); pg.wait_for_selector(".recent.last"); assert "行星齒輪減速機" in pg.inner_text(".recent.last"); pg.keyboard.press("Escape")
+    files = [f for f in files if int(f.name.split("-")[0]) <= 18] + files[18::25]  # 新目錄抽樣；全部內容由 check_examples.py 檢查
+    for f in files:
+        pg.evaluate("n=>fetch('api/projects/'+encodeURIComponent(n)+'?example=true').then(r=>r.json()).then(d=>EasyCAD.load(d))", f.stem); settle(pg); assert not u.errs(), f.stem
+        ev = Evaluator(json.loads(f.read_text(encoding="utf-8"))).run(); mo = motion.collect(ev)[0]; assert pg.evaluate("Object.keys(EasyCAD.mo.map).length") == len(mo), f.stem
+        if not mo: continue
+        got = pg.evaluate("(()=>{EasyCAD.mo.t=.3;EasyCAD.mo.apply();return EasyCAD.vp.items.map(x=>[x.id,x.k,[...x.g.matrix.elements],[...x.m.elements]])})()")
+        for i, k, a, m in got:
+            T = lambda q: [[q[c * 4 + r] for c in range(4)] for r in range(4)]
+            want = (motion.pose(mo[i], k, .3) if i in mo else [[float(r == c) for c in range(4)] for r in range(4)]); w = [[sum(want[r][j] * T(m)[j][c] for j in range(4)) for c in range(4)] for r in range(4)]
+            assert max(abs(w[r][c] - T(a)[r][c]) for r in range(3) for c in range(4)) < 1e-4, (f.stem, i, k)
+    pg.evaluate("n=>fetch('api/projects/'+encodeURIComponent(n)+'?example=true').then(r=>r.json()).then(d=>EasyCAD.load(d))", "2-行星齒輪減速機"); settle(pg)
+    pg.click("#mode-tabs button:has-text('列印')"); pg.wait_for_function("document.querySelector('#mode-box').innerText.includes('列印 6 件')"); assert pg.locator("#mode-box .pk em:text-is('外購件')").count() == 2; pg.check("#mode-box .pk label:has-text('M5 螺絲') input"); settle(pg); pg.wait_for_function("document.querySelector('#mode-box').innerText.includes('列印 12 件')", timeout=60000)
+    assert pg.evaluate("EasyCAD.S.doc.nodes.find(n=>n.name==='M5 螺絲').p.thread") is True; pg.wait_for_timeout(500); u.shot("printscrew"); pg.uncheck("#mode-box .pk label:has-text('M5 螺絲') input"); settle(pg); pg.wait_for_timeout(400); assert "列印 6 件" in pg.inner_text("#mode-box") and pg.evaluate("EasyCAD.S.doc.nodes.find(n=>n.name==='M5 螺絲').p.thread") is False
+    pg.uncheck("#mode-box .pk label:has-text('行星輪') input"); settle(pg); pg.wait_for_function("document.querySelector('#mode-box').innerText.includes('列印 3 件')")
+
+
+def flow_p3c(u):
+    """P3C 專案輸出：支撐、膚色、噴嘴選擇與設定記憶"""
+    import zipfile
+    pg = u.pg; pg.goto(pg.url.split("?")[0] + "?example=2-行星齒輪減速機"); pg.wait_for_function("window.EasyCAD?.vp.items.length>0"); settle(pg)
+    if not pg.evaluate("fetch('api/info').then(r=>r.json()).then(i=>i.studio)"): print("   （未安裝 Bambu Studio，略過）"); return
+    def go(prep=lambda: None):
+        pg.click("#right-actions .pri"); pg.wait_for_selector("#ex-p"); prep()
+        with pg.expect_download(timeout=40000) as d: pg.click(".dlg footer .pri")
+        pg.wait_for_selector(".modal", state="detached"); return json.loads(zipfile.ZipFile(d.value.path()).read("Metadata/project_settings.config"))
+    j = go(lambda: u.shot("p3c")); assert j["enable_support"] == "1" and "enable_support" in j["different_settings_to_system"][0] and j["nozzle_diameter"] == ["0.2"] and j["prime_volume_mode"] == "Saving"
+    def alt(): pg.uncheck("#ex-s"); pg.select_option("#ex-p", "0.4"); pg.evaluate("(()=>{const i=document.querySelector('.spools input');i.value='#e0b090';i.dispatchEvent(new Event('change'))})()")
+    go(alt); pg.reload(); pg.wait_for_function("window.EasyCAD?.vp.items.length>0"); settle(pg); j = go(); assert j["enable_support"] == "0" and j["nozzle_diameter"] == ["0.4"] and j["filament_colour"][5] == "#E0B090", j["filament_colour"]
+
+
+def flow_advanced(u):
+    """指令搜尋、剪貼、對齊、批次尺寸、停用特徵、拖曳調值、方案、干涉、版本紀錄"""
+    pg = u.pg; J = pg.evaluate; ids = lambda q: J("q=>EasyCAD.select(EasyCAD.S.doc.nodes.filter(n=>n.type===q).map(n=>({id:n.id})))", q); blur = lambda: J("document.activeElement.blur()")
+    for _ in range(3): u.tool("方塊"); settle(pg); pg.keyboard.press("Escape")
+    ids("box"); settle(pg); f = pg.locator("#props .sec:text-is('共同尺寸') ~ .fld input").first; f.fill("+=5"); f.press("Enter"); assert near(u.vol(), 3 * 45 * 30 * 20), u.vol()
+    J("(()=>{const d=JSON.parse(JSON.stringify(EasyCAD.S.doc));d.nodes.forEach((n,i)=>n.pos=[[0,0,7],[90,3,2],[50,8,1]][i]);EasyCAD.load(d)})()"); settle(pg); ids("box"); settle(pg); pg.click("button:has-text('放到地面')"); settle(pg); assert J("EasyCAD.S.doc.nodes.map(n=>n.pos[2])") == [0, 0, 0]
+    pg.locator("#props .al button:has-text('等距')").nth(1).click(); settle(pg); y = sorted(J("EasyCAD.S.doc.nodes.map(n=>n.pos[1])")); assert near(y[1], 4), y
+    pg.locator("#props .al").nth(1).locator("button:has-text('中心')").click(); settle(pg); y = J("EasyCAD.S.doc.nodes.map(n=>n.pos[1])"); assert max(y) - min(y) < 1e-6, y
+    blur(); pg.keyboard.press("Control+c"); pg.keyboard.press("Control+v"); settle(pg); assert J("EasyCAD.S.doc.nodes.length") == 6 and J("new Set(EasyCAD.S.doc.nodes.map(n=>n.id)).size") == 6
+    u.tool("干涉"); pg.wait_for_selector(".modal"); assert "7 組零件互相重疊" in pg.inner_text(".modal"), pg.inner_text(".modal"); u.shot("clash"); pg.keyboard.press("Escape")
+    J("EasyCAD.load({name:'甲',params:[{name:'寬',expr:40}],nodes:[{id:'a',type:'box',name:'板',p:{l:'寬',w:30,h:20},in:[],pos:[0,0,0],rot:[0,0,0]}]})"); settle(pg); J("EasyCAD.select([{id:'a'}])"); settle(pg); u.fit(); u.world(20, -15, 10); u.tool("圓角"); settle(pg); v = u.vol(); assert v < 24000
+    pg.uncheck("#props label.chk:has-text('啟用此特徵') input"); assert near(u.vol(), 24000), u.vol(); pg.check("#props label.chk:has-text('啟用此特徵') input"); assert near(u.vol(), v)
+    b = pg.locator("#props .fld:has(label:text-is('半徑')) label").bounding_box(); x, y = b["x"] + 6, b["y"] + 6; pg.mouse.move(x, y); pg.mouse.down(); pg.mouse.move(x + 10, y, steps=3); pg.mouse.up(); assert u.vol() < v
+    sch = lambda t: (pg.locator("#var-tools button").first.click(), pg.click(f".menu button:has-text('{t}')"))
+    sch("存成方案"); pg.fill(".dlg input", "窄版"); pg.keyboard.press("Enter"); pg.wait_for_selector(".modal", state="detached"); g = pg.locator("#vars .var input").nth(1); g.fill("60"); g.press("Tab"); settle(pg); assert u.vol() > 30000; sch("窄版"); assert u.vol() < 24000
+    blur(); pg.keyboard.press("Control+c"); J("EasyCAD.S.dirty=false"); J("EasyCAD.load({name:'乙',nodes:[]})"); settle(pg); pg.keyboard.press("Control+v"); settle(pg); assert J("EasyCAD.S.doc.params.map(p=>p.name)") == ["寬"] and not u.errs()  # 跨專案帶入變數
+    pg.keyboard.press("Control+s"); pg.fill(".dlg input", "版本測試"); pg.keyboard.press("Enter"); pg.wait_for_selector(".modal", state="detached"); g = pg.locator("#vars .var input").nth(1); g.fill("50"); g.press("Tab"); settle(pg); blur(); pg.keyboard.press("Control+s"); pg.wait_for_function("!EasyCAD.S.dirty")
+    pg.keyboard.press("Control+k"); pg.fill(".palette input", "版本紀錄"); pg.wait_for_timeout(300); pg.keyboard.press("Enter"); pg.wait_for_selector(".modal:has-text('版本紀錄：')"); u.shot("history"); pg.locator(".modal .pickrow button").first.click(); pg.wait_for_function("String(EasyCAD.S.doc.params[0]?.expr)==='40'")
+
+
+if miss := [a for a in args if f"flow_{a}" not in globals()]: sys.exit(f"沒有這個流程：{miss}")
 bad = 0
 for name, fn in list(globals().items()):
     if not name.startswith("flow_") or (args and not any(a == name[5:] for a in args)): continue

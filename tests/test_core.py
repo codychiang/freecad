@@ -1,5 +1,5 @@
 """核心測試：python tests/test_core.py [名稱片段]"""
-import json, math, sys, time, traceback, zipfile, tempfile
+import os, json, math, sys, time, traceback, zipfile, tempfile
 from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -156,12 +156,11 @@ def test_blend():
         assert "N 4 [40.0, 30.0, 10.0]" in r.stdout, r.stdout + r.stderr
 
 def pose(m, k, t):
-    """與 static/js/motion.js 相同的姿態（僅 z 軸旋轉類）。"""
     import build123d as bd
-    c = bd.Vector(*m["c"]); T = lambda v: bd.Location(v); R = lambda r: bd.Location((0, 0, 0), (0, 0, 1), 360 * r * t)
-    if m["kind"] == "rotate": return T(c) * R(m["ratio"]) * T(c * -1)
-    p = bd.Vector(*m["pivots"][k]); q = (T(c) * R(m["ratio"]) * T(c * -1) * T(p)).position
-    return T(q) * R(m["spin"]) * T(p * -1)
+    from easycad.motion import pose as P
+    from nanocct.gp import gp_Trsf
+    from nanocct.TopLoc import TopLoc_Location
+    q = gp_Trsf(); q.SetValues(*P(m, k, t)[:3].ravel().tolist()); return bd.Location(TopLoc_Location(q))
 
 def test_motion_gears():
     """行星齒輪在各角度都不互相穿透"""
@@ -182,12 +181,25 @@ def test_motion_errors():
     mo, err, turns = motion.collect(ev); assert "b" in err and mo["s"]["stroke"] == 6 and turns == 1, (mo, err)
     assert motion.period([{"ratio": .25, "spin": -.5}]) == 4 and motion.period([{"ratio": math.pi}]) is None
 
+def test_motion_path():
+    """公式運動：曲柄滑塊的連桿兩端始終落在曲柄銷與活塞上；錯誤要能回報"""
+    from easycad import motion
+    let = "cx=20*cos(q); cy=20*sin(q); px=cx + sqrt(60*60 - cy*cy)"
+    ev = run(N("r", "box", {"l": 60}, pos=[50, 0, 0], motion={"kind": "path", "axis": "z", "cx": 20, "let": let, "x": "cx", "y": "cy", "a": "atan2(-cy, px - cx)"}),
+             N("w", "box", {}, motion={"kind": "path", "axis": "z", "a": "q/4", "turns": 4}), N("b", "box", {}, motion={"kind": "path", "axis": "z", "x": "t"}), N("c", "box", {}, motion={"kind": "path", "axis": "z", "let": "沒有等號"}))
+    mo, err, turns = motion.collect(ev); assert set(err) == {"b", "c"} and turns == 4, (err, turns)
+    for t in (.1, .37, .5, .93):
+        M = motion.pose(mo["r"], 0, t); a, b = M @ [20, 0, 0, 1], M @ [80, 0, 0, 1]; q = math.tau * t
+        assert math.dist(a[:2], (20 * math.cos(q), 20 * math.sin(q))) < .02 and abs(b[1]) < .02, (t, a, b)
+    assert np.allclose(motion.pose(mo["w"], 0, 1)[:2, :2], [[0, -1], [1, 0]], atol=1e-6)
+
 def test_motion_blend():
     """.blend 的動畫與 CAD 姿態一致"""
     from easycad import motion
     import subprocess
     d = json.loads(next((ROOT / "examples").glob("2-*.ecad")).read_text(encoding="utf-8"))
     d["nodes"].append(N("sl", "box", {"l": 5, "w": 5, "h": 5}, pos=[200, 0, 0], motion={"kind": "slide", "axis": "x", "ratio": 2, "stroke": 30}))
+    d["nodes"].append(N("pa", "box", {"l": 5, "w": 5, "h": 5}, pos=[200, 50, 0], motion={"kind": "path", "axis": "z", "cx": 200, "cy": 50, "x": "10*sin(q)", "a": "q + 20*sin(q)"}))
     ev = Evaluator(d).run(); mo = motion.collect(ev)[0]; pl = next(m for m in mo.values() if m["kind"] == "planet"); F = 60; t = F / 96
     with tempfile.TemporaryDirectory() as tmp:
         p = exporter.export(ev, "blend", Path(tmp) / "m.blend", quality="draft")
@@ -204,9 +216,106 @@ print('J'+json.dumps(r))"""
     for k in range(3):
         M = a[f"行星輪 ×3 {k + 1}"]; L = pose(pl, k, t) * __import__("build123d").Location(tuple(pl["pivots"][k]))
         assert math.dist([M[i][3] for i in range(3)], [*L.position]) < 1e-3 and same(ang(M), math.tau * pl["spin"] * t), (k, M)
+    M, L = a["pa"], motion.pose(next(m for m in mo.values() if m["kind"] == "path"), 0, t) @ [200, 50, 0, 1]; assert math.dist([M[i][3] for i in range(3)], L[:3]) < 1e-3 and same(ang(M), math.radians(t * 360 + 20 * math.sin(math.tau * t))), M
     assert same(ang(a["太陽輪"]), math.tau * t) and same(ang(a["行星架"]), math.tau * t / 4)
     assert abs(a["sl"][0][3] - 30 * (1 - math.cos(math.tau * 2 * t)) / 2) < .01, a["sl"]
     assert all(near(x, y, 1e-3) for n in j["1"] for A, B in zip(j["1"][n], j["385"][n]) for x, y in zip(A, B)), "loop"
+
+def example(k): return json.loads(next((ROOT / "examples").glob(f"{k}-*.ecad")).read_text(encoding="utf-8"))
+
+def test_bambu_project():
+    """P3C 專案：混色、支撐面、省料模式；並模擬 Studio 開檔時的欄位還原規則。"""
+    import io, re
+    from easycad import assembly, bambu
+    if not bambu.profiles(): return print("  （未安裝 Bambu Studio，略過）")
+    ev = Evaluator(example(2)).run()
+    for nz in ("0.2", "0.4"):
+        with tempfile.TemporaryDirectory() as t:
+            p = assembly.export_print(ev, "3mf", Path(t) / "b.3mf", None, "draft", title="測試<&>", studio={"nozzle": nz, "skin": "#ffa6a6", "support": True}); z = zipfile.ZipFile(io.BytesIO(p.read_bytes()))
+            j = json.loads(z.read("Metadata/project_settings.config")); cfg = z.read("Metadata/model_settings.config").decode(); main = z.read("3D/3dmodel.model").decode()
+        n = len(j["filament_colour"]); base = bambu._flat("process", j["print_settings_id"]); keep = j["different_settings_to_system"][0].split(";")
+        gui = {k: j[k] if k in keep else base.get(k, "0") for k in ("enable_support", "support_interface_filament", *bambu.SUPPORT)}
+        assert gui == {"enable_support": "1", "support_interface_filament": "7", **bambu.SUPPORT} and j["prime_volume_mode"] == "Saving", gui
+        assert len(j["different_settings_to_system"]) == len(j["inherits_group"]) == n + 2 and len(j["flush_volumes_matrix"]) == n * n
+        assert j["printer_model"] == "Bambu Lab P3C" and j["nozzle_diameter"] == [nz] and j["filament_colour"][:7] == [*bambu.CMYKW, "#FFA6A6", "#FFFFFF"]
+        assert [x.split(" @")[0] for x in j["filament_settings_id"][:7]] == ["Bambu PLA Palette"] * 5 + ["Bambu PLA Basic", "Bambu PETG Basic"] and j["filament_type"][6] == "PETG"
+        for c, r in zip(j["filament_mixed_components"][7:], j["filament_mixed_sublayer_ratios"][7:]):
+            assert {*map(int, c.split(","))} <= {1, 2, 3, 4, 5} and abs(sum(map(float, r.split(","))) - 1) < 1e-6
+        import xml.dom.minidom as X; X.parseString(main); X.parseString(cfg)
+        use = {int(e) for e in re.findall(r'<part.*?key="extruder" value="(\d+)"', cfg, re.S)}; assert max(use) <= n and 7 not in use, use
+    off = bambu.settings("0.4", "#FFA6A6", [], False, [(0, 0)]); assert off["enable_support"] == "0" and "enable_support" not in off["different_settings_to_system"][0]
+    pick, mixed = bambu.match(["#FFFFFF", "#000000", "#0090DA", "#FFA6A6", "#FF8800"]); assert list(pick.values()) == [5, 4, 1, 6, 8] and len(mixed) == 1
+    us = assembly.layout(ev, (256, 256), tower=bambu.TOWER)[0]
+    for u in us:  # 換料塔區域不放零件
+        hi = [u["T"][i, 3] + u["lo"][i] + u["size"][i] + 128 for i in (0, 1)]; assert u["tight"] or hi[0] <= 256 - bambu.TOWER[0] + 6 or hi[1] <= 256 - bambu.TOWER[1] + 6, (u["name"], hi)
+
+
+def test_fuse_overlapping_pattern():
+    """陣列成員互相重疊時，聯集與差集不可漏掉零件；停用特徵沿用來源"""
+    a = N("a", "cylinder", {"d": 30, "h": 10}); b = N("b", "cylinder", {"d": 20, "h": 10}, pos=[15, 0, 0]); p = N("p", "polar", {"n": 6, "merge": False}, ["b"])
+    u = vol(run(a, b, p, N("x", "fuse", {}, ["a", "p"]))); hull = math.pi * 25 ** 2 * 10; assert math.pi * 225 * 10 * 1.5 < u < hull, u
+    plate = N("q", "box", {"l": 80, "w": 80, "h": 10}); c = vol(run(plate, a, b, p, N("x", "cut", {}, ["q", "a", "p"]))); assert near(c, 64000 - u), (c, u)
+    assert near(vol(run(plate, N("x", "fillet", {"r": 5}, ["q"], off=True))), 64000)
+
+
+def test_colormix():
+    """CMYKW 線組配方，基準值由 Chibi3D 的 matchColor 產生"""
+    from easycad import colormix as c
+    for h, idx, w in (("#3F5F8F", (0, 1), (80, 20)), ("#C79A5B", (1, 2, 4), (20, 60, 20)), ("#CFA64A", (1, 2), (11, 89)), ("#D3D8DE", (4,), (100,)), ("#E8B93A", (2,), (100,)), ("#D2453C", (1, 2), (57, 43)), ("#7A5CC7", (0, 1, 4), (49, 27, 24)), ("#2B3038", (3,), (100,)), ("#F2EFE8", (4,), (100,))):
+        assert c.match(h)[:2] == (idx, w), (h, c.match(h))
+    rec = c._table()[0]; assert all(sum(w) == 100 and (len(w) < 3 or min(w) >= 20) and (3 not in i or w[i.index(3)] <= 20) for i, w in rec)
+    assert c.to_hex(c.mix((0, 1), [(75, 25)])[0]) == "#525F90"  # Bambu Studio 實測值
+
+
+def test_print_layout():
+    """列印排版：貼床、不重疊、不出界、外購件分開、體積不變"""
+    from easycad import assembly
+    ev = Evaluator(example(2)).run(); us, buy, n, (w, d) = assembly.layout(ev, (180, 180)); assert len(us) == 6 and n > 1, n
+    assert {b["name"]: b["count"] for b in buy} == {"輸出軸承 6002": 1, "M5 螺絲": 6}, buy
+    box = []
+    for u in us:
+        h, s, m, _ = u["parts"][0]; v, _ = assembly.tri_mesh(h, s); M = u["T"] @ m; v = v @ M[:3, :3].T + M[:3, 3]; assert near(np.linalg.det(M[:3, :3]), 1)
+        assert abs(v[:, 2].min()) < 1e-6 and abs(v[:, 0]).max() <= w / 2 and abs(v[:, 1]).max() <= d / 2, u["name"]; box.append((u["plate"], v.min(0), v.max(0)))
+    for i, a in enumerate(box):
+        for b in box[:i]: assert a[0] != b[0] or any(a[2][k] + 5 < b[1][k] or b[2][k] + 5 < a[1][k] for k in (0, 1)), "overlap"
+    with tempfile.TemporaryDirectory() as t:
+        z = assembly.export_print(ev, "3mf", Path(t) / "x.3mf", (180, 180)); assert z.suffix == ".zip" and len(zipfile.ZipFile(z).namelist()) == n
+        p = assembly.export_print(ev, "3mf", Path(t) / "y.3mf", (256, 256)); v, tr = meshio.read_mesh(p.read_bytes(), "3mf")
+        assert p.suffix == ".3mf" and abs(v[:, 2].min()) < 1e-3 and v[:, :2].min() > 0 and v[:, :2].max() < 256
+        want = sum(s.volume for u in us for _, s, *_ in u["parts"]); a = v[tr]; got = (a[:, 0] * np.cross(a[:, 1], a[:, 2])).sum() / 6; assert near(got, want, .003), (got, want)
+
+def test_print_orient():
+    from easycad import assembly
+    T_ = N("t", "cone", {"d1": 8, "d2": 40, "h": 10}); go = lambda **k: assembly.layout(run({**T_, **k}))[0][0]
+    assert go()["R"][2][2] < -.99 and go(lay="keep")["R"][2][2] > .99 and go(lay="keep")["support"] and not go()["support"]
+    assert go(lay="x+")["size"][2] > 39 and not assembly.layout(run({**T_, "make": "buy"}))[0]
+    assert assembly.layout(run(N("b", "box", {"l": 290, "w": 10, "h": 5})), (220, 220))[0][0]["over"] is True
+    assert assembly.layout(run(N("b", "box", {"l": 260, "w": 10, "h": 5})), (220, 220))[0][0]["over"] is False  # 斜放
+    b = assembly.layout(run(N("s", "part", {"part": "shcs", "size": "M5", "L": 20, "thread": True}, rot=[90, 0, 0])))[0][0]; assert b["size"][2] > 24 and not b["support"], b["size"]  # 真實螺紋直立列印
+    s = lambda th: assembly.layout(run(N("s", "part", {"part": "shcs", "size": "M5", "L": 20, "thread": th})))[1]
+    assert s(False) and assembly.info(run(N("s", "part", {"part": "shcs", "thread": False}, rot=[90, 0, 0])), "s")["dir"] == [0, -1, 0]
+
+
+def test_ai_claude():
+    """Claude 整合：環境清理、合併修改、互撞檢查、自動重修與取消（不實際呼叫 Claude）"""
+    from easycad import ai_claude as c
+    os.environ["ANTHROPIC_API_KEY"] = "x"; e = c._env(); del os.environ["ANTHROPIC_API_KEY"]; assert not [k for k in e if k.startswith("ANTHROPIC")] and "PATH" in {k.upper() for k in e}
+    B = lambda i, x, **k: {"id": i, "type": "box", "name": i, "visible": True, "pos": [x, 0, 0], "rot": [0, 0, 0], "p": {"l": 10, "w": 10, "h": 10}, "in": [], **k}
+    doc = {"name": "測", "params": [], "nodes": [B("a", 0), B("b", 5), {**B("c", 0), "type": "cut", "p": {}, "in": ["a", "b"]}], "thumb": "z"}
+    m = c.merge(doc, {"nodes": [B("d", 3), {**doc["nodes"][2], "in": ["a", "d"]}], "remove": ["b"]}); assert [n["id"] for n in m["nodes"]] == ["a", "d", "c"] and "thumb" not in m and len(doc["nodes"]) == 3
+    try: c.merge(doc, {"remove": ["b"]}); assert False
+    except ValueError: pass
+    two = lambda x: {"name": "二", "params": [], "nodes": [B("a", 0), B("b", x)]}
+    assert c.clashes(two(5)) == {("a", "b"): (500.0, 0)} and not c.clashes(two(10))
+    sw = two(20); sw["nodes"][1]["motion"] = {"kind": "slide", "axis": "x", "cx": 0, "cy": 0, "cz": 0, "ratio": 1, "stroke": -15, "phase": 0}; assert c.clashes(sw)  # 只在運動途中相撞
+    assert c.parse('說明\n```json\n{"a": 1}\n```') == {"a": 1}
+    old, said = c.ask, []
+    try:
+        ans = iter(["不是 JSON", json.dumps(two(5)), json.dumps(two(12))]); c.ask = lambda s, p, *a: (said.append(p), next(ans))[1]
+        d, k, w = c._loop("", "需求", "m", "low", "n", lambda d: d, c.review); assert k == 3 and not w and d["nodes"][1]["pos"][0] == 12 and "互相穿透" in said[2] and "JSON" in said[1]
+        c.ask = lambda *a: json.dumps(two(5)); d, k, w = c._loop("", "", "m", "low", "n", lambda d: d, c.review); assert k == 3 and len(w) == 1 and not c._busy.locked()
+    finally: c.ask = old
+
 
 bad = 0
 for n, f in list(globals().items()):

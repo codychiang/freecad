@@ -44,17 +44,31 @@ def animate(bpy, col, obj, mo, turns, empties):
         obj.parent = empties[key]
         obj.location = [a - b for a, b in zip(mo["pivot"], mo["c"])]
         spin(obj, axis, mo["spin"] - mo["ratio"], turns)
-    else:
-        base, half = obj.location[axis], abs(mo["ratio"]) * 2
-        if not half:
-            return
-        for i in range(math.ceil(turns * half) + 1):
-            obj.location[axis] = base + (mo["stroke"] if i % 2 else 0)
-            obj.keyframe_insert("location", index=axis, frame=1 + TURN * i / half)
-        obj.location[axis] = base
+    elif mo["kind"] == "path":  # 逐格寫入樣本，與 motion.py 的內插一致
+        base, n = tuple(obj.location), TURN * turns
+        for f in range(n + 1):
+            x = (f / TURN % mo["turns"]) * (len(mo["s"]) - 1) / mo["turns"]
+            i = min(int(x), len(mo["s"]) - 2)
+            *d, a = [p + (q - p) * (x - i) for p, q in zip(mo["s"][i], mo["s"][i + 1])]
+            obj.location = [p + q for p, q in zip(base, d)]
+            obj.rotation_euler[axis] = math.radians(a) + math.tau * round((mo["s"][-1][3] - mo["s"][0][3]) / 360) * (f // (TURN * mo["turns"]))
+            obj.keyframe_insert("location", frame=1 + f)
+            obj.keyframe_insert("rotation_euler", index=axis, frame=1 + f)
+        obj.location, obj.rotation_euler[axis] = base, 0
         for c in fcurves(obj):
             for k in c.keyframe_points:
-                k.interpolation, k.easing = "SINE", "EASE_IN_OUT"
+                k.interpolation = "LINEAR"
+    else:
+        if not mo["ratio"]:
+            return
+        prop, full = ("location", mo["stroke"]) if mo["kind"] == "slide" else ("rotation_euler", math.radians(mo["angle"]))
+        value, f = getattr(obj, prop), lambda x: (1 - math.cos(math.tau * x)) / 2
+        base, n = value[axis], math.ceil(turns * abs(mo["ratio"]) * 24)  # 每次往復 24 個影格點
+        for i in range(n + 1):
+            t = turns * i / n
+            value[axis] = base + full * (f(mo["ratio"] * t + mo["phase"]) - f(mo["phase"]))
+            obj.keyframe_insert(prop, index=axis, frame=1 + TURN * t)
+        value[axis] = base
 
 
 def main(job_path):

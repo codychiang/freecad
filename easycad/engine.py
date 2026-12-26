@@ -87,7 +87,35 @@ def as_solid(x, what="結果"):
 
 def fuse_all(shapes):
     shapes = list(shapes)
-    return as_solid(shapes[0].fuse(*shapes[1:])) if len(shapes) > 1 else shapes[0]
+    if len(shapes) == 1:
+        return shapes[0]
+    # 陣列的成員可能互相重疊，拆成單一實體再合併，否則 OCC 會漏掉零件
+    ss = [q for s in shapes for q in s.solids()]
+    low = max(q.volume for q in ss) * .999
+    ok = lambda r: r.is_valid and r.volume >= low
+    try:
+        out = as_solid(ss[0].fuse(*ss[1:]))
+        if ok(out):
+            return out
+    except FeatureError:
+        out = None
+    step = ss[0]  # 一次合併失敗時改為逐一合併
+    for q in ss[1:]:
+        step = as_solid(step.fuse(q))
+    if ok(step) or out is None:
+        return step
+    return out
+
+
+def cut_all(a, tools):
+    ts = [q for s in tools for q in s.solids()]
+    out = as_solid(a.cut(*ts), "切除後")
+    if out.is_valid and out.volume <= a.volume * 1.001:
+        return out
+    step = a
+    for q in ts:
+        step = as_solid(step.cut(q), "切除後")
+    return step
 
 
 # ---------- 幾何參照（面/邊的特徵比對，尺寸改變後仍能找回） ----------
@@ -170,8 +198,8 @@ def select_edges(shape, p):
     tol = 1e-4 * (math.dist(lo, hi) or 1)
 
     def flat_at(e, z):
-        b = e.bounding_box()
-        return abs(b.min.Z - z) < tol and abs(b.max.Z - z) < tol
+        # 不用包圍盒：OCC 對圓弧的包圍盒偶有誤差，會漏選
+        return all(abs((e @ (k / 8)).Z - z) < tol for k in range(9))
 
     tests = {
         "all": lambda e: True,
@@ -286,6 +314,11 @@ class Evaluator:
             raise FeatureError(f"未知的特徵類型：{t}")
         ins = [self.get(i) for i in node.get("in", [])]
         p = node.get("p", {})
+        if node.get("off"):  # 停用的特徵：直接沿用主體
+            base = next((v for v in ins if v.local is not None and v.kind != "sketch"), None)
+            if base is None:
+                raise FeatureError("此特徵沒有主體，無法停用")
+            return base
         ref_node = (p.get("ref") or {}).get("node") if t == "sketch" else None
         ref_hash = None
         if ref_node and p.get("plane") == "face":
@@ -303,6 +336,7 @@ class Evaluator:
 
         base = CACHE_VAL.hit(key)
         if base is None:
+            PROGRESS["name"] = node.get("name", "")
             out = BUILDERS[t](self, node, p, ins)
             if isinstance(out, Val):
                 base = out
@@ -316,7 +350,8 @@ class Evaluator:
         return Val(base.kind, base.local, key, loc, base.parts, base.plane, base.geo, repr((pos, rot)))
 
     def run(self):
-        for nid in self.nodes:
+        for i, nid in enumerate(self.nodes):
+            PROGRESS.update(step="計算特徵", i=i, n=len(self.nodes))
             try:
                 self.get(nid)
             except FeatureError:
@@ -348,6 +383,7 @@ class Evaluator:
         return {i for n in self.nodes.values() for i in n.get("in", [])}
 
 
+PROGRESS = {}  # 目前進度，供 /api/progress 顯示
 TEXT_KEYS = {"text", "font", "part", "blob", "format", "filename", "plane", "op", "edges", "size", "kind",
              "extent", "axis", "line", "node", "t", "keep"}
 LABELS = {"l": "長度", "w": "寬度", "h": "高度", "d": "直徑", "d1": "底部直徑", "d2": "頂部直徑", "r": "半徑",
@@ -756,7 +792,7 @@ def _fuse(ev, node, p, ins):
 @builder("cut")
 def _cut(ev, node, p, ins):
     a, *b = two(ins)
-    return as_solid(a.cut(*b), "切除後")
+    return cut_all(a, b)
 
 
 @builder("common")

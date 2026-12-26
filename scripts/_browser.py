@@ -31,5 +31,5 @@ def app(width=1500, height=900):
 def settle(pg, t=20000):
     """等待重建完成。"""
     pg.wait_for_timeout(350)
-    pg.wait_for_function("document.querySelector('#busy').hidden", timeout=t)
+    pg.wait_for_function("!window.EasyCAD?.building() && document.querySelector('#busy').hidden", timeout=t)
     pg.wait_for_timeout(150)
