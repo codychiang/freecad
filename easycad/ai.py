@@ -16,7 +16,7 @@ from pathlib import Path
 
 from . import ai_agy, ai_claude, motion
 from .engine import LOCK, Evaluator, FeatureError, PROGRESS
-from .paths import CACHE, EXAMPLES, RES
+from .paths import CACHE, EXAMPLES, GENERATED, RES
 
 CFG_PATH = CACHE / "ai_config.json"
 DEFAULT_AG_MODEL = ai_agy.DEFAULT_MODEL
@@ -426,12 +426,31 @@ def _write_example(doc, cat):
     return stem
 
 
+def save_generated(doc, provider, warnings=()):
+    """先存到「未列入範例的新生成」，避免關閉程式後遺失；回傳檔名（不含副檔名）"""
+    clean = re.sub(r'[\\/*?"<>|:.]', "", doc.get("name", "")).strip()[:60] or "AI模型"
+    stem = f"{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:4]}-{clean}"
+    tmp = GENERATED / f"{stem}.tmp"
+    tmp.write_text(json.dumps({**doc, "ai": {"by": provider, "warnings": list(warnings)}}, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp, GENERATED / f"{stem}.ecad")
+    return stem
+
+
+def keep_generated(path):
+    """把新生成的模型列入範例，並從「未列入」移走"""
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    doc.pop("ai", None)
+    saved = save_as_example(doc)
+    path.unlink()
+    return saved
+
+
 def generate(cat="random", prompt="", complexity="high", whole=False, save_example=False, model=None, provider=None):
     """provider 由前端指定：兩個來源可以同時各生成一個，不受之後切換來源影響"""
     cfg = load_config()
     if provider in ("claude", "antigravity"):
         cfg["provider"] = provider
-    ai_claude.JOBS[cfg["provider"]] = ai_claude._job.d = {}
+    ai_claude.JOBS[cfg["provider"]] = ai_claude._job.d = {"t0": time.monotonic()}
     try:
         return _generate(cfg, cat, prompt, complexity, whole, save_example, model)
     finally:
@@ -468,7 +487,8 @@ def _generate(cfg, cat, prompt, complexity, whole, save_example, model):
     if whole:
         doc["whole"] = True
     saved = save_as_example(doc) if save_example and not warnings else None
-    return {"doc": doc, "attempts": attempts, "cat": cat, "saved": saved, "warnings": warnings, "conversation_id": conv_id}
+    gen = None if saved else save_generated(doc, cfg["provider"], warnings)
+    return {"doc": doc, "attempts": attempts, "cat": cat, "saved": saved, "gen": gen, "warnings": warnings, "conversation_id": conv_id}
 
 
 def modify(doc, prompt, model=None):
@@ -551,6 +571,7 @@ def generate_dual(cat="random", prompt="", complexity="high", whole=False, ag_mo
             r["doc"]["cat"] = cat
             if whole:
                 r["doc"]["whole"] = True
+            r["gen"] = save_generated(r["doc"], r["provider"], r["warnings"])
     return {"cat": cat, "results": results}
 
 

@@ -20,7 +20,8 @@ DATA = _data_dir()
 STATIC = RES / "static"
 EXAMPLES = RES / "examples"
 PROJECTS = DATA / "projects"
+GENERATED = PROJECTS / "AI生成"  # AI 生成後尚未列入範例的模型
 EXPORTS = DATA / "exports"
 CACHE = DATA / ".cache"
-for _p in (PROJECTS, EXPORTS, CACHE):
+for _p in (PROJECTS, GENERATED, EXPORTS, CACHE):
     _p.mkdir(parents=True, exist_ok=True)

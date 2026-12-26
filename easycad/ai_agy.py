@@ -128,7 +128,13 @@ def _result(out):
     return str(r.get("response") or "").strip(), str(r.get("error") or "")
 
 
-def ask(system, prompt, model, effort, label, name):
+def delta(d):
+    """agy 串流事件中的文字片段"""
+    s = d.get("step_update") or {}
+    return s.get("text_delta") or "" if s.get("step_type") == "agent_response" else ""
+
+
+def ask(system, prompt, model, effort, label, k=1):
     exe = find()
     if not exe:
         raise FeatureError(f"尚未安裝 Antigravity CLI（agy），請先在 PowerShell 執行：{INSTALL_CMD}")
@@ -145,22 +151,24 @@ def ask(system, prompt, model, effort, label, name):
         t0 = time.monotonic()
         with open(t / "in.txt", "rb") as fi, open(t / "out.txt", "wb") as fo, open(t / "err.txt", "wb") as fe:
             p = _state["proc"] = subprocess.Popen(cmd, stdin=fi, stdout=fo, stderr=fe, cwd=tmp, creationflags=NOWIN)
+            w = ai_claude.Watch(t / "out.txt", delta, label, k)
             try:
                 while p.poll() is None:
                     if _state["cancel"]:
-                        raise FeatureError("已取消 AI 設計")
+                        raise FeatureError("已停止 AI 設計")
                     s = int(time.monotonic() - t0)
                     if s > TIMEOUT:
                         raise FeatureError(f"Antigravity CLI（agy）超過 {TIMEOUT // 60} 分鐘沒有完成，請降低複雜度或換較快的模型")
-                    ai_claude.prog(label, name)
+                    w.poll()
                     time.sleep(0.3)
             finally:
                 if p.poll() is None:
                     p.kill()
                 p.wait()
                 _state["proc"] = None
+                w.f.close()
         if _state["cancel"]:
-            raise FeatureError("已取消 AI 設計")
+            raise FeatureError("已停止 AI 設計")
         out, err = ((t / f).read_text(encoding="utf-8", errors="replace").strip() for f in ("out.txt", "err.txt"))
         rc = p.returncode
     text, msg = _result(out)
@@ -175,13 +183,16 @@ def _loop(system, prompt, model, effort, name, build, check):
     if not _busy.acquire(blocking=False):
         raise FeatureError("另一個 AI 設計正在進行")
     _state["cancel"] = False
+    ai_claude._job.stop = lambda: _state["cancel"]
     best, msg, errs = None, prompt, []
     try:
         for k in range(1, TRIES + 1):
-            raw = ask(system, msg, model, effort, "agy 設計中" if k == 1 else f"agy 修正中（第 {k}/{TRIES} 次）", name)
+            ai_claude.note("送出需求，AI 構思中" if k == 1 else f"第 {k} 次：請 AI 修正")
+            raw = ask(system, msg, model, effort, "Antigravity 設計中" if k == 1 else f"Antigravity 修正中（第 {k}/{TRIES} 次）", k)
             try:
                 doc = build(ai_claude.parse(raw))
                 hard, soft = check(doc)
+                ai_claude.halt()
             except FeatureError:
                 raise
             except Exception as e:
@@ -192,6 +203,7 @@ def _loop(system, prompt, model, effort, name, build, check):
                 if best is None or len(soft) < len(best[1]):
                     best = (doc, soft)
             errs = hard + soft
+            ai_claude.found(errs)
             msg = (
                 f"{prompt}\n\n## 你上一次的輸出\n{raw}\n\n"
                 "## EasyCAD 檢查出的問題，請全部修正後，依相同格式重新輸出完整 JSON\n"
@@ -201,6 +213,7 @@ def _loop(system, prompt, model, effort, name, build, check):
             return best[0], TRIES, best[1]
         raise FeatureError(f"Antigravity CLI（agy）試了 {TRIES} 次仍無法通過幾何驗證：" + "；".join(errs[:4]))
     finally:
+        ai_claude._job.stop = None
         _busy.release()
 
 

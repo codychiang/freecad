@@ -5,6 +5,7 @@
 import json
 import os
 import random
+import re
 import shutil
 import subprocess
 import tempfile
@@ -13,7 +14,7 @@ import time
 from pathlib import Path
 
 from . import assembly, motion
-from .engine import LOCK, PROGRESS, Evaluator, FeatureError
+from .engine import BUILDERS, LOCK, PROGRESS, Evaluator, FeatureError
 from .paths import EXAMPLES
 
 MODELS = [("opus", "Claude Opus（機構設計最好，推薦）"), ("sonnet", "Claude Sonnet（較快、較省額度）"), ("haiku", "Claude Haiku（最快，適合小修改）")]
@@ -28,10 +29,46 @@ JOBS = {}  # 背景生成的進度 {來源: {step, name}}，供 /api/ai/jobs 顯
 _job = threading.local()
 
 
-def prog(step, name):
+def prog(step, name, **info):
     """背景生成寫入自己的進度，不蓋掉畫面上其他計算的進度；其餘照舊寫入 PROGRESS"""
     d = getattr(_job, "d", None)
-    (PROGRESS if d is None else d).update(step=step, name=name, i=0, n=0)
+    if d is None: PROGRESS.update(step=step, name=name, i=0, n=0)
+    else: d.update(step=step, name=name, **info)
+
+
+def note(text):
+    """進度內容：背景生成的逐步紀錄，附上開始後的秒數"""
+    d = getattr(_job, "d", None)
+    if d is not None: d["log"] = [*d.get("log", []), [int(time.monotonic() - d["t0"]), text]][-30:]
+
+
+def delta(d):
+    """claude 串流事件中的文字片段"""
+    return ((d.get("event") or {}).get("delta") or {}).get("text") or "" if d.get("type") == "stream_event" else ""
+
+
+class Watch:
+    """邊寫邊讀命令列工具的串流輸出，回報已寫出幾個特徵與正在寫哪一個"""
+    TYPE, NAME = re.compile(r'"type"\s*:\s*"(\w+)"'), re.compile(r'"name"\s*:\s*"([^"\\]+)"')
+
+    def __init__(self, path, pick, label, k):
+        self.f, self.pick, self.label, self.k, self.rest, self.text, self.n = open(path, "rb"), pick, label, k, b"", "", 0
+
+    def poll(self):
+        *lines, self.rest = (self.rest + self.f.read()).split(b"\n")
+        new = ""
+        for x in lines:
+            try: d = json.loads(x)
+            except ValueError: continue
+            if isinstance(d, dict): new += self.pick(d)
+        if new:
+            if not self.text: note("構思完成，開始寫模型")
+            self.text += new
+            self.n = sum(t in BUILDERS for t in self.TYPE.findall(self.text))
+        names = self.NAME.findall(self.text[max(self.text.find('"nodes"'), len(self.text) - 3000):]) if self.n else []
+        info = f"已寫出 {self.n} 個特徵" + (f"，正在寫「{names[-1]}」" if names else "") if self.text else "正在構思"
+        prog(self.label, info, stage="write" if self.text else "think", nodes=self.n, k=self.k, tries=TRIES)
+
 
 EXTRA = """
 ## 補充規則（優先於上文）
@@ -43,6 +80,7 @@ EXTRA = """
 - 每個可列印零件必須是連成一體的實體；軸、銷、軸承座都要有真正的支撐，不可懸空。
 - 標準件（馬達、螺絲、軸承等）請用 part，不要用方塊假裝。常用：shcs{size,L}、nut{size}、washer{size}、bearing{size}、shaft{d,L}、nema{size,L,sl}、servo{size}、spring{D,d,L,n}。
 """
+
 
 
 # ---------- 找到程式與登入狀態 ----------
@@ -93,35 +131,37 @@ def cancel():
 
 
 # ---------- 呼叫 ----------
-def ask(system, prompt, model, effort, label, name):
+def ask(system, prompt, model, effort, label, k=1):
     exe = find()
     if not exe: raise FeatureError("找不到 Claude Code，請先到 claude.com/claude-code 安裝")
     with tempfile.TemporaryDirectory(prefix="easycad_ai_", ignore_cleanup_errors=True) as tmp:
         t = Path(tmp)
         (t / "system.txt").write_text(system, encoding="utf-8")
         (t / "in.txt").write_text(prompt, encoding="utf-8")
-        cmd = [exe, "-p", "--output-format", "json", "--model", model, "--effort", effort, "--tools", "", "--strict-mcp-config",
+        cmd = [exe, "-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--model", model, "--effort", effort, "--tools", "", "--strict-mcp-config",
                "--setting-sources", "", "--no-session-persistence", "--system-prompt-file", str(t / "system.txt")]
         t0 = time.monotonic()
         with open(t / "in.txt", "rb") as fi, open(t / "out.txt", "wb") as fo, open(t / "err.txt", "wb") as fe:
             p = _state["proc"] = subprocess.Popen(cmd, stdin=fi, stdout=fo, stderr=fe, cwd=tmp, env=_env(), creationflags=NOWIN)
+            w = Watch(t / "out.txt", delta, label, k)
             try:
                 while p.poll() is None:
-                    if _state["cancel"]: raise FeatureError("已取消 AI 設計")
+                    if _state["cancel"]: raise FeatureError("已停止 AI 設計")
                     s = int(time.monotonic() - t0)
                     if s > TIMEOUT: raise FeatureError(f"Claude 超過 {TIMEOUT // 60} 分鐘沒有完成，請降低複雜度或換較快的模型")
-                    prog(label, name)
+                    w.poll()
                     time.sleep(.3)
             finally:
                 if p.poll() is None: p.kill()
-                p.wait(); _state["proc"] = None
-        if _state["cancel"]: raise FeatureError("已取消 AI 設計")
+                p.wait(); _state["proc"] = None; w.f.close()
+        if _state["cancel"]: raise FeatureError("已停止 AI 設計")
         out, err = ((t / f).read_text(encoding="utf-8", errors="replace").strip() for f in ("out.txt", "err.txt"))
-    try:
-        r = json.loads(out)
-        if isinstance(r, list): r = next(x for x in reversed(r) if x.get("type") == "result")
-    except (ValueError, StopIteration):
-        raise FeatureError("Claude 沒有正常回覆：" + (err or out or "沒有輸出")[:300])
+    r = None
+    for x in out.splitlines():
+        try: d = json.loads(x)
+        except ValueError: continue
+        if isinstance(d, dict) and d.get("type") == "result": r = d
+    if r is None: raise FeatureError("Claude 沒有正常回覆：" + (err or out or "沒有輸出")[:300])
     text = str(r.get("result") or "").strip()
     if r.get("is_error") or not text:
         _state["v"] = None
@@ -158,6 +198,7 @@ def clashes(doc, limit=60):
         P = [(n, nid, s.moved(_loc(motion.pose(mo[nid], k, t)) * l if nid in mo else l)) for n, nid, k, s, l in items]
         B = [p[2].bounding_box() for p in P]
         for i, (n, a, s) in enumerate(P):
+            halt()
             for j in range(i):
                 m, b, q = P[j]
                 if a == b or t and a not in mo and b not in mo: continue
@@ -175,13 +216,13 @@ def review(doc, need=0, moving=False, known=()):
     """回傳 (必須修正的錯誤, 品質問題)"""
     from .ai import validate_doc
     with LOCK:
-        prog("驗證幾何", doc.get("name", ""))
+        prog("驗證幾何", doc.get("name", ""), stage="check"); note(f"收到「{doc.get('name', '')}」共 {len(doc['nodes'])} 個特徵，驗證幾何")
         hard = validate_doc(doc)
         if hard: return hard, []
         soft = []
         if need and len(doc["nodes"]) < need: soft.append(f"只有 {len(doc['nodes'])} 個節點，內容太簡單，至少需要 {need} 個有實際作用的節點")
         if moving and not any(n.get("motion") for n in doc["nodes"]): soft.append("沒有任何 motion，請加入符合機構原理的運動")
-        prog("檢查零件互撞", doc.get("name", ""))
+        prog("檢查零件互撞", doc.get("name", ""), stage="clash"); note("幾何正確，檢查互撞、斷開與列印尺寸")
         for (a, b), (v, t) in clashes(doc).items():
             if (a, b) not in known: soft.append(f"「{a}」與「{b}」在第 {t} 圈互相穿透 {v} mm³")
         ev = Evaluator(doc).run()
@@ -215,27 +256,39 @@ def merge(old, d):
     return new
 
 
+def halt():
+    """檢查途中也能停止；由各來源的 _loop 設定要看哪一個取消旗標"""
+    f = getattr(_job, "stop", None)
+    if f and f(): raise FeatureError("已停止 AI 設計")
+
+
+def found(errs):
+    """把檢查出的問題寫進進度內容"""
+    note(f"發現 {len(errs)} 個問題：" + "；".join(errs[:3]) + ("…" if len(errs) > 3 else ""))
+
+
 def _loop(system, prompt, model, effort, name, build, check):
     """設計→驗證→修正；全部重試後仍只剩品質問題時，連同問題一起交給使用者"""
     if not _busy.acquire(blocking=False): raise FeatureError("另一個 AI 設計正在進行")
-    _state["cancel"] = False
+    _state["cancel"] = False; _job.stop = lambda: _state["cancel"]
     best, msg, errs = None, prompt, []
     try:
         for k in range(1, TRIES + 1):
-            raw = ask(system, msg, model, effort, "Claude 設計中" if k == 1 else f"Claude 修正中（第 {k}/{TRIES} 次）", name)
+            note("送出需求，AI 構思中" if k == 1 else f"第 {k} 次：請 AI 修正")
+            raw = ask(system, msg, model, effort, "Claude 設計中" if k == 1 else f"Claude 修正中（第 {k}/{TRIES} 次）", k)
             try:
-                doc = build(parse(raw)); hard, soft = check(doc)
+                doc = build(parse(raw)); hard, soft = check(doc); halt()
             except FeatureError: raise
             except Exception as e: hard, soft, doc = [f"{type(e).__name__}: {e}"[:300]], [], None
             if not hard:
                 if not soft: return doc, k, []
                 if best is None or len(soft) < len(best[1]): best = (doc, soft)
-            errs = hard + soft
+            errs = hard + soft; found(errs)
             msg = f"{prompt}\n\n## 你上一次的輸出\n{raw}\n\n## EasyCAD 檢查出的問題，請全部修正後，依相同格式重新輸出完整 JSON\n" + "\n".join(f"- {e}" for e in errs[:12])
         if best: return best[0], TRIES, best[1]
         raise FeatureError(f"Claude 試了 {TRIES} 次仍無法通過幾何驗證：" + "；".join(errs[:4]))
     finally:
-        _busy.release()
+        _job.stop = None; _busy.release()
 
 
 def _reference(cat):

@@ -14,7 +14,7 @@ from fastapi.staticfiles import StaticFiles
 from . import __version__, ai, ai_agy, ai_claude, assembly, bambu, exporter, library, meshio, motion, sketch
 from .engine import BLOBS, LOCK, LRU, PROGRESS, Evaluator, FeatureError, describe_edge, describe_face, load_blob, match_ref
 from .expr import ExprError, resolve_params
-from .paths import DATA, EXAMPLES, EXPORTS, PROJECTS, STATIC
+from .paths import DATA, EXAMPLES, EXPORTS, GENERATED, PROJECTS, STATIC
 
 app = FastAPI(title="EasyCAD", docs_url=None, redoc_url=None, openapi_url=None)
 SHAPES, MESHES = LRU(1500), LRU(300)
@@ -294,33 +294,35 @@ def usage_add(body: dict):
     return u
 
 
-def entry(p, example=False):
+def entry(p, example=False, gen=False):
     """專案清單的一列；內容依修改時間快取，縮圖另由 /api/thumb 提供。"""
     mt = p.stat().st_mtime
     if ENTRIES.get(p, (0,))[0] != mt:
         d = json.loads(p.read_text(encoding="utf-8"))
         ENTRIES[p] = (mt, {"name": p.stem, "title": d.get("name", p.stem), "desc": d.get("desc", ""), "cat": d.get("cat", ""), "count": len(d.get("nodes", [])), "mtime": mt,
-                           "thumb": f"api/thumb/{quote(p.stem)}?example={str(example).lower()}&v={int(mt * 1000)}" if d.get("thumb") else None})
+                           "thumb": f"api/thumb/{quote(p.stem)}?example={str(example).lower()}&gen={str(gen).lower()}&v={int(mt * 1000)}" if d.get("thumb") else None,
+                           **({"ai": d.get("ai") or {}} if gen else {})})
     return ENTRIES[p][1]
 
 
 @app.get("/api/projects")
 def projects():
-    def scan(folder, example=False):
+    def scan(folder, example=False, gen=False):
         out = []
         for p in folder.glob("*.ecad"):
             try:
-                out.append(entry(p, example))
+                out.append(entry(p, example, gen))
             except (ValueError, OSError):
                 continue
         return out
     return {"usage": usage(), "projects": sorted(scan(PROJECTS), key=lambda e: -e["mtime"]),
+            "generated": sorted(scan(GENERATED, gen=True), key=lambda e: e["name"], reverse=True),
             "examples": sorted(scan(EXAMPLES, True), key=lambda e: (int(e["name"].split("-")[0]) if e["name"].split("-")[0].isdigit() else 9999, 1 if "一體列印" in e["name"] else 0, e["name"]))}
 
 
 @app.get("/api/thumb/{name}")
-def thumb(name: str, example: bool = False):
-    p = (EXAMPLES if example else PROJECTS) / (exporter.safe_name(name) + ".ecad")
+def thumb(name: str, example: bool = False, gen: bool = False):
+    p = (GENERATED if gen else EXAMPLES if example else PROJECTS) / (exporter.safe_name(name) + ".ecad")
     m = re.fullmatch(r"data:(image/(?:png|webp|jpeg));base64,(.+)", (json.loads(p.read_text(encoding="utf-8")).get("thumb") or "") if p.exists() else "", re.S)
     if not m:
         return JSONResponse({"error": "沒有縮圖"}, 404)
@@ -328,8 +330,8 @@ def thumb(name: str, example: bool = False):
 
 
 @app.get("/api/projects/{name}")
-def project_open(name: str, example: bool = False):
-    p = (EXAMPLES if example else PROJECTS) / (exporter.safe_name(name) + ".ecad")
+def project_open(name: str, example: bool = False, gen: bool = False):
+    p = (GENERATED if gen else EXAMPLES if example else PROJECTS) / (exporter.safe_name(name) + ".ecad")
     if not p.exists():
         return JSONResponse({"error": "找不到專案"}, 404)
     return unpack(json.loads(p.read_text(encoding="utf-8")))
@@ -499,7 +501,7 @@ def ai_cancel(body: dict | None = None):
 @app.get("/api/ai/jobs")
 async def ai_jobs():
     """各來源背景生成目前的步驟；不取鎖"""
-    return ai_claude.JOBS
+    return {k: {a: b for a, b in v.items() if a != "t0"} for k, v in list(ai_claude.JOBS.items())}
 
 
 @app.post("/api/ai/generate")
@@ -545,6 +547,40 @@ def ai_modify_dual(body: dict):
 @app.post("/api/ai/save_example")
 def ai_save_example(body: dict):
     return {"saved": ai.save_as_example(body["doc"])}
+
+
+def gen_path(name):
+    p = GENERATED / (exporter.safe_name(name) + ".ecad")
+    if not p.exists():
+        raise FeatureError("找不到這個生成的模型，可能已列入範例或刪除")
+    return p
+
+
+@app.post("/api/ai/generated/{name}/keep")
+def ai_gen_keep(name: str):
+    """把未列入的新生成列入範例"""
+    return {"saved": ai.keep_generated(gen_path(name))}
+
+
+@app.put("/api/ai/generated/{name}/thumb")
+def ai_gen_thumb(name: str, body: dict):
+    """第一次開啟後由前端補上縮圖"""
+    p = gen_path(name)
+    if not re.match(r"data:image/(png|webp|jpeg);base64,", str(body.get("thumb"))):
+        raise FeatureError("縮圖格式不正確")
+    mt = p.stat().st_mtime
+    write_atomic(p, json.dumps({**json.loads(p.read_text(encoding="utf-8")), "thumb": body["thumb"]}, ensure_ascii=False))
+    os.utime(p, (mt + 1, mt + 1))
+    return {"ok": True}
+
+
+@app.delete("/api/ai/generated/{name}")
+def ai_gen_delete(name: str):
+    trash = PROJECTS / ".trash"
+    trash.mkdir(exist_ok=True)
+    p = gen_path(name)
+    os.replace(p, trash / f"{p.stem}-{int(time.time())}.ecad")
+    return {"ok": True}
 
 
 app.mount("/", StaticFiles(directory=STATIC, html=True), name="static")

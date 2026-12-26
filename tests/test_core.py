@@ -344,6 +344,33 @@ def test_ai_agy():
     finally: g.find, g.subprocess.run, g.subprocess.Popen, g._state["v"] = f, run, pop, v
 
 
+def test_ai_progress():
+    """AI 即時進度：逐段讀取串流、逐步紀錄、檢查途中停止"""
+    from easycad import ai_agy, ai_claude as c
+    parts = ['{"name":"模型","nod', 'es":[{"id":"a","type":"box","name":"底座"},{"id":"b","type":"cyl', 'inder","name":"軸"', '}]}']
+    cl = lambda x: {"type": "stream_event", "event": {"delta": {"type": "text_delta", "text": x}}}
+    ag = lambda x: {"event": "step_update", "step_update": {"step_type": "agent_response", "text_delta": x}}
+    for mk, pick in ((cl, c.delta), (ag, ai_agy.delta)):
+        with tempfile.TemporaryDirectory() as t:
+            p = os.path.join(t, "o"); open(p, "w").close(); d = c._job.d = {"t0": time.monotonic()}; w = c.Watch(p, pick, "設計中", 2)
+            try:
+                w.poll(); assert d["stage"] == "think"
+                for i, x in enumerate(parts):
+                    line = json.dumps(mk(x)); cut = len(line) // 2  # 事件可能只寫到一半
+                    with open(p, "a") as f: f.write(line[:cut])
+                    w.poll()
+                    with open(p, "a") as f: f.write(line[cut:] + "\n")
+                    w.poll()
+                    if i == 1: assert d["nodes"] == 1 and "底座" in d["name"]
+                assert d["nodes"] == 2 and "軸" in d["name"] and d["stage"] == "write" and d["k"] == 2 and len(d["log"]) == 1
+                c.found(["甲", "乙"]); assert "2 個問題" in d["log"][-1][1]
+            finally: w.f.close(); c._job.d = None
+    c._job.stop = lambda: True
+    try: c.halt(); assert False
+    except c.FeatureError: pass
+    finally: c._job.stop = None
+
+
 bad = 0
 for n, f in list(globals().items()):
     if n.startswith("test_") and (len(sys.argv) < 2 or any(a in n for a in sys.argv[1:])):

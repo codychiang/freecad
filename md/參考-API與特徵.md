@@ -21,8 +21,8 @@
 | GET | `/api/library` | `lib` |  |  |
 | POST | `/api/usage` | `usage_add` | `body: dict` | 記錄開啟過的範例／專案與類別次數，只存在本機。body 可含 name、example、cat、clear。 |
 | GET | `/api/projects` | `projects` |  |  |
-| GET | `/api/thumb/{name}` | `thumb` | `name: str, example: bool = False` |  |
-| GET | `/api/projects/{name}` | `project_open` | `name: str, example: bool = False` |  |
+| GET | `/api/thumb/{name}` | `thumb` | `name: str, example: bool = False, gen: bool = False` |  |
+| GET | `/api/projects/{name}` | `project_open` | `name: str, example: bool = False, gen: bool = False` |  |
 | PUT | `/api/projects/{name}` | `project_save` | `name: str, doc: dict, overwrite: bool = True` |  |
 | GET | `/api/history/{name}` | `history` | `name: str, v: str = ""` | 專案的舊版本清單；指定 v 時回傳該版內容。 |
 | DELETE | `/api/projects/{name}` | `project_delete` | `name: str` |  |
@@ -44,6 +44,9 @@
 | POST | `/api/ai/generate_dual` | `ai_generate_dual` | `body: dict` |  |
 | POST | `/api/ai/modify_dual` | `ai_modify_dual` | `body: dict` |  |
 | POST | `/api/ai/save_example` | `ai_save_example` | `body: dict` |  |
+| POST | `/api/ai/generated/{name}/keep` | `ai_gen_keep` | `name: str` | 把未列入的新生成列入範例 |
+| PUT | `/api/ai/generated/{name}/thumb` | `ai_gen_thumb` | `name: str, body: dict` | 第一次開啟後由前端補上縮圖 |
+| DELETE | `/api/ai/generated/{name}` | `ai_gen_delete` | `name: str` |  |
 
 ## 特徵類型
 
