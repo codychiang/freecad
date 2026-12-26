@@ -24,6 +24,14 @@ TRIES = 3
 NOWIN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 _state = {"t": 0.0, "v": None, "proc": None, "cancel": False}
 _busy = threading.Lock()
+JOBS = {}  # 背景生成的進度 {來源: {step, name}}，供 /api/ai/jobs 顯示
+_job = threading.local()
+
+
+def prog(step, name):
+    """背景生成寫入自己的進度，不蓋掉畫面上其他計算的進度；其餘照舊寫入 PROGRESS"""
+    d = getattr(_job, "d", None)
+    (PROGRESS if d is None else d).update(step=step, name=name, i=0, n=0)
 
 EXTRA = """
 ## 補充規則（優先於上文）
@@ -88,7 +96,7 @@ def cancel():
 def ask(system, prompt, model, effort, label, name):
     exe = find()
     if not exe: raise FeatureError("找不到 Claude Code，請先到 claude.com/claude-code 安裝")
-    with tempfile.TemporaryDirectory(prefix="easycad_ai_") as tmp:
+    with tempfile.TemporaryDirectory(prefix="easycad_ai_", ignore_cleanup_errors=True) as tmp:
         t = Path(tmp)
         (t / "system.txt").write_text(system, encoding="utf-8")
         (t / "in.txt").write_text(prompt, encoding="utf-8")
@@ -102,7 +110,7 @@ def ask(system, prompt, model, effort, label, name):
                     if _state["cancel"]: raise FeatureError("已取消 AI 設計")
                     s = int(time.monotonic() - t0)
                     if s > TIMEOUT: raise FeatureError(f"Claude 超過 {TIMEOUT // 60} 分鐘沒有完成，請降低複雜度或換較快的模型")
-                    PROGRESS.update(step=label, name=name, i=0, n=0)
+                    prog(label, name)
                     time.sleep(.3)
             finally:
                 if p.poll() is None: p.kill()
@@ -167,13 +175,13 @@ def review(doc, need=0, moving=False, known=()):
     """回傳 (必須修正的錯誤, 品質問題)"""
     from .ai import validate_doc
     with LOCK:
-        PROGRESS.update(step="驗證幾何", name=doc.get("name", ""), i=0, n=0)
+        prog("驗證幾何", doc.get("name", ""))
         hard = validate_doc(doc)
         if hard: return hard, []
         soft = []
         if need and len(doc["nodes"]) < need: soft.append(f"只有 {len(doc['nodes'])} 個節點，內容太簡單，至少需要 {need} 個有實際作用的節點")
         if moving and not any(n.get("motion") for n in doc["nodes"]): soft.append("沒有任何 motion，請加入符合機構原理的運動")
-        PROGRESS.update(step="檢查零件互撞", name=doc.get("name", ""))
+        prog("檢查零件互撞", doc.get("name", ""))
         for (a, b), (v, t) in clashes(doc).items():
             if (a, b) not in known: soft.append(f"「{a}」與「{b}」在第 {t} 圈互相穿透 {v} mm³")
         ev = Evaluator(doc).run()

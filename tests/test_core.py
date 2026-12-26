@@ -317,6 +317,33 @@ def test_ai_claude():
     finally: c.ask = old
 
 
+
+def test_ai_agy():
+    """Antigravity CLI：權限限制與登入檢查（不實際呼叫 agy）"""
+    from types import SimpleNamespace as N
+    from easycad import ai, ai_agy as g
+    assert {f"{a}(*)" for a in ("command", "write_file", "read_file", "read_url", "execute_url", "download_url", "mcp")} == set(g.RULES["permissions"]["deny"]) and not g.RULES["permissions"]["allow"]
+    f, run, pop, v = g.find, g.subprocess.run, g.subprocess.Popen, g._state["v"]
+    seen = []
+
+    class P:
+        returncode, res = 0, {"status": "SUCCESS", "response": "好\n"}
+        def __init__(s, cmd, stdin, stdout, **k): seen.append((cmd, json.loads(stdin.read()))); stdout.write(b'{"event":"init"}\n' + json.dumps({"event": "result", "result": P.res}).encode())
+        poll = wait = lambda s: 0
+    try:
+        g.find = lambda: "agy"
+        for rc in (0, 1):
+            g.subprocess.run = lambda *a, **k: N(returncode=rc, stdout="{}")
+            assert g.status(fresh=True)["logged_in"] is (rc == 0) and ai.public_config()["ok"]["antigravity"] is (rc == 0)
+        g.subprocess.Popen = P
+        assert g.ask("系統", "長" * 40000, "m", "low", "l", "n") == "好"
+        cmd, sent = seen[0]; assert json.loads(cmd[cmd.index("--settings") + 1]) == g.RULES and len(sent["message"]["content"]) > 40000 and max(map(len, cmd)) < 2000
+        P.res = {"status": "ERROR", "response": "", "error": "沒登入"}
+        try: g.ask("", "", "m", "low", "l", "n"); assert False
+        except g.FeatureError as e: assert "沒登入" in str(e)
+    finally: g.find, g.subprocess.run, g.subprocess.Popen, g._state["v"] = f, run, pop, v
+
+
 bad = 0
 for n, f in list(globals().items()):
     if n.startswith("test_") and (len(sys.argv) < 2 or any(a in n for a in sys.argv[1:])):

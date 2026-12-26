@@ -1,4 +1,4 @@
-"""透過本機 Antigravity CLI（agy -p）設計與修改模型：使用者的 Google / Antigravity 帳號，免 API Key，可獨立執行。"""
+"""透過本機 Antigravity CLI（agy）設計與修改模型：使用者的 Google / Antigravity 帳號，免 API Key，可獨立執行。"""
 import json
 import os
 import shutil
@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 
 from . import ai_claude
-from .engine import LOCK, PROGRESS, FeatureError
+from .engine import LOCK, FeatureError
 
 INSTALL_CMD_WIN = "irm https://antigravity.google/cli/install.ps1 | iex"
 INSTALL_CMD_UNIX = "curl -fsSL https://antigravity.google/cli/install.sh | bash"
@@ -65,11 +65,17 @@ def find():
 
 
 def status(fresh=False):
-    """{installed, exe, install_cmd}；結果保留 30 秒。"""
+    """{installed, logged_in, exe, install_cmd}；結果保留 30 秒。"""
     if not fresh and _state["v"] and time.monotonic() - _state["t"] < 30:
         return _state["v"]
     exe = find()
-    v = {"installed": bool(exe), "exe": exe or "", "install_cmd": INSTALL_CMD}
+    v = {"installed": bool(exe), "logged_in": False, "exe": exe or "", "install_cmd": INSTALL_CMD}
+    if exe:
+        try:  # 已登入時結束碼為 0；輸出可能含帳號資料，不讀取
+            r = subprocess.run([exe, "login", "--status"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20, creationflags=NOWIN)
+            v["logged_in"] = r.returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            pass
     _state.update(t=time.monotonic(), v=v)
     return v
 
@@ -102,26 +108,43 @@ def cancel():
         p.kill()
 
 
+# agy 預設會自動執行指令與讀取其他資料夾；這裡只需要它回覆文字，因此單次工作階段內全部禁止（不改使用者自己的設定）
+RULES = {
+    "agentMode": "", "toolPermission": "strict", "allowNonWorkspaceAccess": False,
+    "permissions": {"allow": [], "deny": [f"{a}(*)" for a in ("command", "read_file", "write_file", "read_url", "execute_url", "download_url", "mcp")]},
+}
+
+
+def _result(out):
+    """stream-json 輸出中最後一個 result 事件：(文字, 錯誤)"""
+    r = {}
+    for line in out.splitlines():
+        try:
+            d = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(d, dict) and d.get("event") == "result":
+            r = d.get("result") or {}
+    return str(r.get("response") or "").strip(), str(r.get("error") or "")
+
+
 def ask(system, prompt, model, effort, label, name):
     exe = find()
     if not exe:
         raise FeatureError(f"尚未安裝 Antigravity CLI（agy），請先在 PowerShell 執行：{INSTALL_CMD}")
-    with tempfile.TemporaryDirectory(prefix="easycad_agy_") as tmp:
+    with tempfile.TemporaryDirectory(prefix="easycad_agy_", ignore_cleanup_errors=True) as tmp:
         t = Path(tmp)
-        full_in = f"{system}\n\n{prompt}"
-        (t / "in.txt").write_text(full_in, encoding="utf-8")
-        cmd = [exe, "--output-format", "text", "--disable-slash-commands"]
+        # 提示由 stdin 送入：沒有命令列長度限制，也不必開放讀檔
+        msg = {"event": "user", "message": {"content": f"{system}\n\n{prompt}"}}
+        (t / "in.txt").write_text(json.dumps(msg) + "\n", encoding="utf-8")
+        cmd = [exe, "--no-server", "--input-format", "stream-json", "--output-format", "stream-json", "--disable-slash-commands", "--settings", json.dumps(RULES)]
         if model:
             m = _LEGACY_MODEL_MAP.get(str(model).strip(), str(model).strip())
             cmd += ["--model", m]
         # agy 的模型名稱已包含思考深度（-low/-medium/-high），不額外加 --effort 以免衝突
-        if len(full_in) <= 24000:
-            cmd += ["-p", full_in]
-        else:
-            cmd += ["-p", "請讀取目前目錄的 in.txt 並完全依照其中的規則與任務執行，最後只輸出完整的 JSON，不要加其他說明。"]
         t0 = time.monotonic()
-        with open(t / "out.txt", "wb") as fo, open(t / "err.txt", "wb") as fe:
-            p = _state["proc"] = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=fo, stderr=fe, cwd=tmp, creationflags=NOWIN)
+        with open(t / "in.txt", "rb") as fi, open(t / "out.txt", "wb") as fo, open(t / "err.txt", "wb") as fe:
+            p = _state["proc"] = subprocess.Popen(cmd, stdin=fi, stdout=fo, stderr=fe, cwd=tmp, creationflags=NOWIN)
             try:
                 while p.poll() is None:
                     if _state["cancel"]:
@@ -129,7 +152,7 @@ def ask(system, prompt, model, effort, label, name):
                     s = int(time.monotonic() - t0)
                     if s > TIMEOUT:
                         raise FeatureError(f"Antigravity CLI（agy）超過 {TIMEOUT // 60} 分鐘沒有完成，請降低複雜度或換較快的模型")
-                    PROGRESS.update(step=f"{label}（{s}s）", name=name, i=0, n=0)
+                    ai_claude.prog(label, name)
                     time.sleep(0.3)
             finally:
                 if p.poll() is None:
@@ -140,11 +163,11 @@ def ask(system, prompt, model, effort, label, name):
             raise FeatureError("已取消 AI 設計")
         out, err = ((t / f).read_text(encoding="utf-8", errors="replace").strip() for f in ("out.txt", "err.txt"))
         rc = p.returncode
-    if rc != 0 and not out:
-        raise FeatureError("Antigravity CLI（agy）執行失敗：" + (err or f"結束碼 {rc}")[:300])
-    if not out:
-        raise FeatureError("Antigravity CLI（agy）未回傳內容：" + err[:300])
-    return out
+    text, msg = _result(out)
+    if not text:
+        _state["v"] = None  # 可能是登入失效，下次重新檢查
+        raise FeatureError("Antigravity CLI（agy）沒有正常回覆：" + (msg or err or f"結束碼 {rc}")[:300])
+    return text
 
 
 def _loop(system, prompt, model, effort, name, build, check):

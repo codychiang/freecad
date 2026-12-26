@@ -38,8 +38,9 @@
 | POST | `/api/ai/login` | `ai_login` | `body: dict \| None = None` |  |
 | POST | `/api/ai/install` | `ai_install` |  |  |
 | GET | `/api/ai/recheck` | `ai_recheck` |  |  |
-| POST | `/api/ai/cancel` | `ai_cancel` |  |  |
-| POST | `/api/ai/generate` | `ai_generate` | `body: dict): # 設計要數分鐘，不佔用計算鎖；驗證時才各自上鎖 return ai.generate( cat=body.get("cat") or "random", prompt=body.get("prompt") or "", complexity=body.get("complexity") or "high", whole=bool(body.get("whole")), save_example=bool(body.get("save_example")), model=body.get("model"), ) @app.post("/api/ai/modify") def ai_modify(body: dict` |  |
+| POST | `/api/ai/cancel` | `ai_cancel` | `body: dict \| None = None` |  |
+| GET | `/api/ai/jobs` | `ai_jobs` |  | 各來源背景生成目前的步驟；不取鎖 |
+| POST | `/api/ai/generate` | `ai_generate` | `body: dict): # 設計要數分鐘，不佔用計算鎖；驗證時才各自上鎖 return ai.generate( cat=body.get("cat") or "random", prompt=body.get("prompt") or "", complexity=body.get("complexity") or "high", whole=bool(body.get("whole")), save_example=bool(body.get("save_example")), model=body.get("model"), provider=body.get("provider"), ) @app.post("/api/ai/modify") def ai_modify(body: dict` |  |
 | POST | `/api/ai/generate_dual` | `ai_generate_dual` | `body: dict` |  |
 | POST | `/api/ai/modify_dual` | `ai_modify_dual` | `body: dict` |  |
 | POST | `/api/ai/save_example` | `ai_save_example` | `body: dict` |  |

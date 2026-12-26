@@ -140,7 +140,7 @@ def load_config():
     ag_model = (cfg.get("ag_model") or DEFAULT_AG_MODEL).strip()
     gem_model = (cfg.get("model") or DEFAULT_GEMINI_MODEL).strip()
     cl = ai_claude.status()
-    ok = {"antigravity": agy["installed"], "claude": cl["installed"] and cl["logged_in"], "apikey": bool(key)}
+    ok = {"antigravity": agy["installed"] and agy["logged_in"], "claude": cl["installed"] and cl["logged_in"], "apikey": bool(key)}
     pick = cfg.get("provider")
     if pick not in ("antigravity", "claude"):  # 預設一律使用 Antigravity CLI（agy），未安裝時於介面提醒安裝
         pick = "antigravity"
@@ -171,7 +171,7 @@ def public_config():
         "ok": c["ok"],
         "agy": c["agy"],
         "claude": c["claude"],
-        "ag_ready": c["agy"]["installed"],
+        "ag_ready": c["ok"]["antigravity"],
         "has_key": bool(k),
         "key_hint": hint,
         "from_env": c["from_env"],
@@ -413,6 +413,11 @@ def next_example_no(cat):
 def save_as_example(doc):
     cat = doc.get("cat") if doc.get("cat") in CATS else "機械零件"
     doc["cat"] = cat
+    with LOCK:  # 兩個來源同時完成時，編號不可重複
+        return _write_example(doc, cat)
+
+
+def _write_example(doc, cat):
     no = next_example_no(cat)
     clean = re.sub(r'[\\/*?"<>|:]', "", doc.get("name", "AI模型")).strip() or "AI模型"
     stem = f"{no}-{clean}"
@@ -421,8 +426,19 @@ def save_as_example(doc):
     return stem
 
 
-def generate(cat="random", prompt="", complexity="high", whole=False, save_example=False, model=None):
+def generate(cat="random", prompt="", complexity="high", whole=False, save_example=False, model=None, provider=None):
+    """provider 由前端指定：兩個來源可以同時各生成一個，不受之後切換來源影響"""
     cfg = load_config()
+    if provider in ("claude", "antigravity"):
+        cfg["provider"] = provider
+    ai_claude.JOBS[cfg["provider"]] = ai_claude._job.d = {}
+    try:
+        return _generate(cfg, cat, prompt, complexity, whole, save_example, model)
+    finally:
+        ai_claude._job.d = None
+
+
+def _generate(cfg, cat, prompt, complexity, whole, save_example, model):
     if not cat or cat == "random" or cat not in CATS:
         cat = random.choice(list(CATS.keys()))
     seed = random.choice(SEEDS[cat])

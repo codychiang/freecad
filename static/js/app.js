@@ -531,6 +531,42 @@ function showDualBar(cat, results, origDoc = null) {
   render();
   document.body.appendChild(bar);
 }
+// ---------- AI 背景生成：每個來源各一個，互不等待 ----------
+const AI_WHO = { antigravity: 'Antigravity', claude: 'Claude' }, aiJobs = [];
+let aiView = null, aiTick = 0;
+const aiWarn = w => modal({ title: '還有問題需要修正', cls: 'help', body: h('div', { class: 'body' }, h('p', { class: 'note' }, 'AI 已修正多次，下列問題仍在。模型可以開啟編輯，但先不要列印：'), h('ul', {}, w.map(t => h('li', {}, t))), h('p', { class: 'note' }, '可以在「AI 生成 → 修改目前模型」貼上這些問題，請 AI 再修一次。')) });
+const jobSec = j => { const s = Math.floor((performance.now() - j.t0) / 1000); return s < 60 ? `${s} 秒` : `${Math.floor(s / 60)} 分 ${s % 60} 秒`; };
+async function openJob(j) {
+  if (!await guard()) return;
+  aiView?.close(); load(JSON.parse(JSON.stringify(j.r.doc)), null, !j.r.saved);
+  if (j.r.warnings?.length) aiWarn(j.r.warnings);
+}
+function drawJobs() {
+  let box = document.getElementById('ai-jobs');
+  if (!aiJobs.length) { box?.remove(); return; }
+  if (!box) document.body.append(box = h('div', { id: 'ai-jobs', class: 'aijobs', role: 'region', 'aria-label': 'AI 生成工作' }));
+  box.replaceChildren(...aiJobs.map(j => h('div', { class: 'job', 'data-src': j.pv },
+    h('div', { class: 'info' }, h('b', {}, j.r ? j.r.doc.name : `${AI_WHO[j.pv]}：${j.err ? (j.stop ? '已取消' : '生成失敗') : '設計中'}`),
+      h('span', { class: j.err && !j.stop ? 'bad' : '', 'data-sec': j.id }, j.r ? `${AI_WHO[j.pv]}・${j.r.cat}・${j.r.doc.nodes.length} 節點${j.r.warnings?.length ? `・⚠ ${j.r.warnings.length} 項提醒` : ''}${j.r.saved ? '・已存為範例' : ''}` : j.err && !j.stop ? j.err : jobText(j))),
+    ...(j.r ? [h('button', { class: 'btn sm pri', onclick: () => openJob(j) }, '開啟'), !j.r.saved && h('button', { class: 'btn sm', onclick: async () => { try { j.r.saved = (await apiJson('ai/save_example', { doc: j.r.doc })).saved; toast(`已存為範例「${j.r.saved}」`, 'ok'); drawJobs(); } catch (e) { toast(e.message, 'err'); } } }, '存為範例')].filter(Boolean) : []),
+    j.done ? h('button', { class: 'btn sm', title: '從清單移除', 'aria-label': '從清單移除', onclick: () => { aiJobs.splice(aiJobs.indexOf(j), 1); drawJobs(); } }, '✕')
+      : h('button', { class: 'btn sm', disabled: j.stop, onclick: () => { j.stop = true; drawJobs(); apiJson('ai/cancel', { provider: j.pv }).catch(() => {}); } }, j.stop ? '取消中' : '取消'))));
+}
+const jobText = j => j.err ? '' : `${j.cat === 'random' ? '隨機類別' : j.cat}・${j.step || '準備中'}・${jobSec(j)}`;
+async function tickJobs() {
+  const run = aiJobs.filter(j => !j.done); if (!run.length) { clearInterval(aiTick); aiTick = 0; return; }
+  const p = await apiJson('ai/jobs').catch(() => ({}));
+  for (const j of run) { j.step = p[j.pv]?.step; document.querySelectorAll(`[data-sec="${j.id}"]`).forEach(e => { if (!j.done) e.textContent = jobText(j); }); }
+}
+async function startJob(pv, req) {
+  const j = { id: Math.random().toString(36).slice(2), pv, cat: req.cat, t0: performance.now() };
+  aiJobs.push(j); drawJobs(); aiTick ||= setInterval(tickJobs, 1000);
+  try {
+    j.r = await apiJson('ai/generate', { ...req, provider: pv });
+    toast(`${AI_WHO[pv]} 完成「${j.r.doc.name}」`, 'ok', { label: '開啟', run: () => openJob(j) });
+  } catch (e) { j.err = e.message; if (!j.stop) toast(`${AI_WHO[pv]}：${e.message}`, 'err'); }
+  j.done = true; drawJobs(); aiView?.refresh();
+}
 async function aiDlg(tab = 'gen') {
   let cfg;
   try { cfg = await apiJson('ai/config'); } catch (e) { toast(e.message, 'err'); return; }
@@ -549,7 +585,7 @@ async function aiDlg(tab = 'gen') {
   const fill = (...x) => body.replaceChildren(...x.filter(Boolean));
   const WHO = { antigravity: 'Antigravity (agy)', claude: 'Claude', both: '雙 AI 並排' }, who = () => WHO[mode];
   const NEED = {
-    antigravity: '尚未安裝 Antigravity CLI（agy），請在「AI 模型設定」安裝並登入一次。',
+    antigravity: '尚未連線到 Antigravity（agy），請在「AI 模型設定」依步驟安裝並登入一次。',
     claude: '尚未連線到 Claude，請在「AI 模型設定」依步驟登入一次。',
     both: '「雙 AI 並排」需要 Antigravity (agy) 與 Claude 皆已就緒，請先切換到未就緒的來源完成設定。',
   };
@@ -572,7 +608,7 @@ async function aiDlg(tab = 'gen') {
           if (k === 'both') { mode = 'both'; if (!bothReady()) tab = 'cfg'; else if (tab === 'cfg') tab = 'gen'; draw(); }
           else { mode = k; setCfg('ai/config', { provider: k }, 'PUT'); }
         },
-      }, WHO[k], h('span', { style: { marginLeft: '6px', fontSize: '11px', color: ok ? '#4f9d69' : 'inherit' } }, ok ? (k === 'both' ? '● 雙就緒' : '● 已就緒') : '○ 未就緒'));
+      }, WHO[k], h('span', { style: { marginLeft: '6px', fontSize: '11px', color: ok ? '#4f9d69' : 'inherit' } }, k !== 'both' && working(k) ? '◌ 設計中' : ok ? (k === 'both' ? '● 雙就緒' : '● 已就緒') : '○ 未就緒'));
     }));
   const modelDrop = (list, val, label, onCh) => h('select', { style: { width: 'auto', maxWidth: '175px', height: '24px', fontSize: '12px' }, 'aria-label': label, onchange: e => onCh(e.target.value) },
     ...(!list.some(m => m.id === val) && val ? [h('option', { value: val, selected: true }, val)] : []),
@@ -587,9 +623,9 @@ async function aiDlg(tab = 'gen') {
       : h('div', { class: 'gtop', style: { marginBottom: '10px', padding: '7px 10px' } }, h('span', { style: { color: '#4f9d69', fontWeight: 600 } }, `● 已就緒 ${who()}（使用你的 ${mode === 'claude' ? 'Claude' : 'Google / Antigravity'} 帳號，免 API Key）`),
         modelDrop(cfg.models, state.model, '選擇 AI 模型', v => { state.model = v; apiJson('ai/config', { model: v }, 'PUT').catch(() => {}); })))
     : h('div', { class: 'errbox' }, NEED[mode]);
-  const stopBtn = () => busy && h('button', { class: 'btn', onclick: () => apiJson('ai/cancel', {}).catch(() => {}) }, '取消');
-  const warn = r => r.warnings?.length && alertDlg(r.warnings);
-  const alertDlg = w => modal({ title: '還有問題需要修正', cls: 'help', body: h('div', { class: 'body' }, h('p', { class: 'note' }, 'AI 已修正多次，下列問題仍在。模型可以開啟編輯，但先不要列印：'), h('ul', {}, w.map(t => h('li', {}, t))), h('p', { class: 'note' }, '可以在「AI 生成 → 修改目前模型」貼上這些問題，請 AI 再修一次。')) });
+  const stopBtn = () => busy && h('button', { class: 'btn', onclick: () => apiJson('ai/cancel', mode === 'both' ? {} : { provider: mode }).catch(() => {}) }, '取消');
+  const warn = r => r.warnings?.length && aiWarn(r.warnings);
+  const working = k => aiJobs.some(j => !j.done && (k === 'both' || j.pv === k));
   const draw = () => {
     tabs.replaceChildren(...[['gen', '生成新範例'], ['mod', '修改目前模型'], ['cfg', `AI 模型設定${isReady() ? '' : '（未就緒）'}`]].map(([k, l]) => h('button', { class: tab === k ? 'on' : '', disabled: busy, onclick: () => { tab = k; draw(); } }, l)));
     if (tab === 'gen') {
@@ -602,33 +638,30 @@ async function aiDlg(tab = 'gen') {
         [['split', '拆件獨立排版'], ['whole', '一體原位列印（多頭一體）']].map(([a, b]) => h('option', { value: a, selected: (state.whole ? 'whole' : 'split') === a }, b)));
       const pr = h('textarea', { id: 'ai-pr', rows: 3, placeholder: '選填：描述想做的機構或造型；留空會依所選（或隨機）類別自動發想複雜範例…', oninput: e => { state.prompt = e.target.value; } }, state.prompt);
       const sv = mode !== 'both' && h('label', { class: 'chk' }, h('input', { type: 'checkbox', checked: state.save, onchange: e => { state.save = e.target.checked; } }), '同時存為範例（加入開始畫面範例庫）');
-      const go = h('button', { class: 'btn pri', disabled: busy, onclick: async () => {
+      const go = h('button', { class: 'btn pri', disabled: busy || working(mode), onclick: async () => {
         if (!isReady()) { tab = 'cfg'; draw(); toast(NEED[mode], 'err'); return; }
+        if (mode !== 'both') { startJob(mode, { cat: state.cat, prompt: state.prompt, complexity: state.complexity, whole: state.whole, save_example: state.save, model: state.model }); draw(); return; }
         if (!await guard()) return;
         busy = true; draw();
         try {
-          if (mode === 'both') {
+          {
             const r = await withProgress('雙 AI 並排設計中（Antigravity + Claude 同步執行）', () => apiJson('ai/generate_dual', { cat: state.cat, prompt: state.prompt, complexity: state.complexity, whole: state.whole, ag_model: state.agModel, claude_model: state.clModel }));
             dlg.close();
             showDualBar(r.cat, r.results);
             const okN = r.results.filter(x => x.doc).length;
             toast(`雙 AI 並排完成（${okN}/2 成功），可在上方比較列切換檢視與挑選`, 'ok');
-          } else {
-            const r = await withProgress(`${who()} 正在設計並檢查（約需數分鐘）`, () => apiJson('ai/generate', { cat: state.cat, prompt: state.prompt, complexity: state.complexity, whole: state.whole, save_example: state.save, model: state.model }));
-            dlg.close();
-            load(r.doc, null, !r.saved);
-            toast(`AI 已生成「${r.doc.name}」（${r.cat}${r.saved ? '，已存為範例' : ''}）`, 'ok'); warn(r);
           }
         } catch (e) { toast(e.message, 'err'); busy = false; draw(); }
-      } }, ic('spark'), busy ? '設計中…' : (mode === 'both' ? '同時開始生成（2 版）' : '開始生成'));
+      } }, ic('spark'), busy || working(mode) ? '設計中…' : (mode === 'both' ? '同時開始生成（2 版）' : '開始生成'));
       fill(srcSel(), tabs, statusBanner(),
         fld('類別', catSel, 'ai-cat'), fld('複雜度', cmpSel, 'ai-cmp'), fld('列印方式', whSel, 'ai-wh'),
         h('div', { class: 'note', style: { margin: '8px 0 4px' } }, '設計需求（選填）'), pr, sv,
+        working(mode) && h('p', { class: 'note' }, mode === 'both' ? '有 AI 正在設計，完成後才能使用雙 AI 並排。' : `${AI_WHO[mode]} 正在背景設計。可以按上方切換到 ${AI_WHO[mode === 'claude' ? 'antigravity' : 'claude']} 同時生成另一個，或關閉視窗繼續編輯；進度在右下角。`),
         h('div', { class: 'acts', style: { justifyContent: 'flex-end', marginTop: '12px' } }, stopBtn(), go));
     } else if (tab === 'mod') {
       const hasDoc = S.doc.nodes.length > 0;
       const pr = h('textarea', { id: 'ai-mpr', rows: 4, placeholder: '例如：把外殼加厚 2 mm 並在四角鑽 M4 固定孔；或：改成一體原位列印並放大關節間隙到 0.35 mm…', oninput: e => { state.modPrompt = e.target.value; } }, state.modPrompt);
-      const go = h('button', { class: 'btn pri', disabled: busy || !hasDoc, onclick: async () => {
+      const go = h('button', { class: 'btn pri', disabled: busy || !hasDoc || working(mode), onclick: async () => {
         if (!isReady()) { tab = 'cfg'; draw(); toast(NEED[mode], 'err'); return; }
         if (!state.modPrompt.trim()) { toast('請輸入修改說明', 'err'); return; }
         busy = true; draw();
@@ -652,7 +685,7 @@ async function aiDlg(tab = 'gen') {
             toast('AI 修改完成（可按 Ctrl+Z 復原）', 'ok'); warn(r);
           }
         } catch (e) { toast(e.message, 'err'); busy = false; draw(); }
-      } }, ic('spark'), busy ? '修改中…' : (mode === 'both' ? '雙 AI 並排修改（2 版）' : 'AI 修改並套用'));
+      } }, ic('spark'), busy ? '修改中…' : working(mode) ? '等待生成完成' : (mode === 'both' ? '雙 AI 並排修改（2 版）' : 'AI 修改並套用'));
       fill(srcSel(), tabs, statusBanner(),
         h('p', { class: 'note' }, hasDoc ? `目前專案：「${S.doc.name}」（${S.doc.nodes.length} 個特徵，修改後可隨時 Ctrl+Z 復原）。` : '目前沒有開啟任何模型，請先開啟範例或建立模型，或改用「生成新範例」。'),
         pr,
@@ -683,9 +716,9 @@ async function aiDlg(tab = 'gen') {
           h('ol', { class: 'note' }, h('li', {}, cl.installed ? '已安裝 Claude Code ✓' : '到 claude.com/claude-code 安裝 Claude Code，再重新開啟 EasyCAD。'), h('li', {}, '按「登入 Claude」，在跳出的瀏覽器用自己的 Claude 帳號登入（只需一次）。'), h('li', {}, '回到這裡按「重新檢查」。')),
           h('div', { class: 'acts', style: { marginBottom: '10px' } }, h('button', { class: 'btn', disabled: !cl.installed, onclick: () => apiJson('ai/login', { provider: 'claude' }).then(() => toast('請在跳出的視窗與瀏覽器完成登入', 'ok')).catch(e => toast(e.message, 'err')) }, '登入 Claude'), h('button', { class: 'btn', onclick: () => setCfg('ai/recheck') }, '重新檢查'))))
         : h('div', { style: { marginBottom: '10px' } },
-          !agy.installed && h('ol', { class: 'note' },
-            h('li', {}, '按「安裝 agy」自動開啟 PowerShell 執行官方安裝腳本（或手動執行：', h('code', { style: { userSelect: 'all', padding: '1px 4px', background: 'rgba(0,0,0,.08)', borderRadius: '3px' } }, agyCmd), '）。'),
-            h('li', {}, '安裝完成後按「登入 agy」，在瀏覽器用自己的 Google / Antigravity 帳號登入（只需一次）。'),
+          !cfg.ready && h('ol', { class: 'note' },
+            agy.installed ? h('li', {}, '已安裝 agy ✓') : h('li', {}, '按「安裝 agy」自動開啟 PowerShell 執行官方安裝腳本（或手動執行：', h('code', { style: { userSelect: 'all', padding: '1px 4px', background: 'rgba(0,0,0,.08)', borderRadius: '3px' } }, agyCmd), '）。'),
+            h('li', {}, '按「登入 agy」，在瀏覽器用自己的 Google / Antigravity 帳號登入（只需一次）。'),
             h('li', {}, '回到這裡按「重新檢查」。')),
           h('div', { class: 'acts' },
             !agy.installed && h('button', { class: 'btn pri', onclick: () => apiJson('ai/install', {}).then(() => toast('已開啟 PowerShell 安裝 agy，完成後請點「重新檢查」', 'ok')).catch(e => toast(e.message, 'err')) }, '安裝 agy'),
@@ -711,7 +744,11 @@ async function aiDlg(tab = 'gen') {
     }
   };
   draw();
-  dlg = modal({ title: 'AI 模型生成與修改', cls: 'help', body });
+  aiView = { close: () => dlg.close(), refresh: () => { // 重畫時保留正在輸入的位置
+    if (busy) return; const a = document.activeElement, id = body.contains(a) && a.id, p = a?.selectionStart; draw();
+    const e = id && document.getElementById(id); if (e) { e.focus(); if (e.tagName === 'TEXTAREA') e.setSelectionRange(p, p); }
+  } };
+  dlg = modal({ title: 'AI 模型生成與修改', cls: 'help', body, onclose: () => { aiView = null; } });
 }
 
 function help(tab = 'all') {

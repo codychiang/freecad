@@ -487,10 +487,19 @@ def ai_recheck():
 
 
 @app.post("/api/ai/cancel")
-def ai_cancel():
-    ai_agy.cancel()
-    ai_claude.cancel()
+def ai_cancel(body: dict | None = None):
+    pv = (body or {}).get("provider")
+    if pv != "claude":
+        ai_agy.cancel()
+    if pv != "antigravity":
+        ai_claude.cancel()
     return {"ok": True}
+
+
+@app.get("/api/ai/jobs")
+async def ai_jobs():
+    """各來源背景生成目前的步驟；不取鎖"""
+    return ai_claude.JOBS
 
 
 @app.post("/api/ai/generate")
@@ -502,6 +511,7 @@ def ai_generate(body: dict):  # 設計要數分鐘，不佔用計算鎖；驗證
         whole=bool(body.get("whole")),
         save_example=bool(body.get("save_example")),
         model=body.get("model"),
+        provider=body.get("provider"),
     )
 
 
