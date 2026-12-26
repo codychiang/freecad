@@ -45,7 +45,7 @@
 | POST | `/api/ai/modify_dual` | `ai_modify_dual` | `body: dict` |  |
 | POST | `/api/ai/save_example` | `ai_save_example` | `body: dict` |  |
 | POST | `/api/ai/generated/{name}/keep` | `ai_gen_keep` | `name: str` | 把未列入的新生成列入範例 |
-| PUT | `/api/ai/generated/{name}/thumb` | `ai_gen_thumb` | `name: str, body: dict` | 第一次開啟後由前端補上縮圖 |
+| PUT | `/api/ai/generated/{name}/thumb` | `ai_gen_thumb` | `name: str, body: dict, example: bool = False` | 由前端補上縮圖；example 表示生成時已直接列入範例，只補缺少的 |
 | DELETE | `/api/ai/generated/{name}` | `ai_gen_delete` | `name: str` |  |
 
 ## 特徵類型

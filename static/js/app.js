@@ -426,13 +426,23 @@ async function save(as) {
 async function openProject(name, example, cat) { try { const d = await apiJson(`projects/${encodeURIComponent(name)}?example=${!!example}`); load(d, example ? null : name); api('usage', { name, example: !!example, cat }).catch(() => {}); return true; } catch (e) { toast(e.message, 'err'); } }
 const GEN = '未列入範例的新生成', genUrl = (n, x = '') => `ai/generated/${encodeURIComponent(n)}${x}`;
 async function openGen(name) {
-  try {
-    const d = await apiJson(`projects/${encodeURIComponent(name)}?gen=true`), w = d.ai?.warnings || [], had = d.thumb; delete d.ai; load(d); if (w.length) aiWarn(w); if (had) return;
-    const my = S.doc; for (let i = 0; i < 240; i++) { await new Promise(r => setTimeout(r, 250)); if (S.doc !== my || S.dirty) return; if (!building() && vp.items.length) break; } // 等畫面出現再補縮圖
-    await new Promise(r => setTimeout(r, 400)); if (S.doc === my && vp.items.length) await api(genUrl(name, '/thumb'), { thumb: vp.shot() }, 'PUT');
-  } catch (e) { toast(e.message, 'err'); }
+  try { const d = await apiJson(`projects/${encodeURIComponent(name)}?gen=true`), w = d.ai?.warnings || []; if (!d.thumb) aiThumb(name).catch(() => {}); delete d.ai; load(d); if (w.length) aiWarn(w); } catch (e) { toast(e.message, 'err'); }
 }
-const keepGen = async name => { const r = await apiJson(genUrl(name, '/keep'), {}); toast(`已列入範例「${r.saved}」`, 'ok'); return r.saved; };
+// 替 AI 生成的模型補縮圖：不必開啟，也不影響目前編輯中的模型；同一個只算一次
+const thumbing = new Map();
+function aiThumb(name, example = false) {
+  const k = `${example}/${name}`; if (thumbing.has(k)) return thumbing.get(k);
+  const p = (async () => {
+    const d = await apiJson(`projects/${encodeURIComponent(name)}?${example ? 'example' : 'gen'}=true`); if (d.thumb) return d.thumb;
+    const used = new Set(d.nodes.flatMap(n => n.in || [])), off = new Set((d.layers || []).filter(l => l.visible === false).map(l => l.id));
+    const top = d.nodes.filter(n => !used.has(n.id) && n.type !== 'sketch' && n.visible !== false && !off.has(n.layer));
+    const r = await apiJson('rebuild', { doc: { params: d.params, nodes: d.nodes }, show: top.map(n => n.id) });
+    const thumb = await vp.shotOf(top.flatMap(n => (r.nodes[n.id]?.parts || []).map(q => ({ h: q.h, m: mat4(q.m), color: q.c, mat: n.material }))));
+    await api(genUrl(name, `/thumb?example=${example}`), { thumb }, 'PUT'); return thumb;
+  })().finally(() => thumbing.delete(k));
+  thumbing.set(k, p); return p;
+}
+const keepGen = async name => { await aiThumb(name).catch(() => {}); const r = await apiJson(genUrl(name, '/keep'), {}); toast(`已列入範例「${r.saved}」`, 'ok'); return r.saved; };
 const ago = t => { const s = Date.now() / 1000 - t; return s < 3600 ? `${Math.max(1, Math.round(s / 60))} 分鐘前` : s < 86400 ? `${Math.round(s / 3600)} 小時前` : new Date(t * 1000).toLocaleDateString('zh-TW'); };
 async function startDlg(first = null) {
   let d, au = {}; try { [d, au] = await Promise.all([apiJson('projects'), apiJson('autosave').catch(() => ({}))]); } catch (e) { toast(e.message, 'err'); return; }
@@ -443,9 +453,17 @@ async function startDlg(first = null) {
   const nav = h('nav', { class: 'cats' }), main = h('div', { class: 'main' }), find = h('input', { type: 'text', placeholder: '搜尋範例', 'aria-label': '搜尋範例', oninput: () => show(find.value.trim() ? '全部' : cat) });
   const img = e => h('span', { class: 'im' }, e?.thumb && h('img', { src: e.thumb, alt: '', loading: 'lazy' }));
   const cards = l => h('div', { class: 'exs' }, l.map(e => h('button', { class: 'ex', onclick: () => go(() => openProject(e.name, true, cat === '全部' || cat === '最新' ? e.cat : null)) }, img(e), h('div', {}, h('b', {}, e.title), h('p', {}, e.desc.split('\n')[0])))));
-  const gens = () => h('div', { class: 'exs' }, d.generated.map(e => h('div', { class: 'gx' }, h('button', { class: 'ex', onclick: () => go(() => openGen(e.name)) }, img(e), h('div', {}, h('b', {}, e.title), h('p', {}, `${AI_WHO[e.ai?.by] || 'AI'}・${e.cat}・${e.count} 個特徵・${ago(e.mtime)}${e.ai?.warnings?.length ? `・⚠ ${e.ai.warnings.length} 項提醒` : ''}`))),
+  const gens = () => h('div', { class: 'exs' }, d.generated.map(e => h('div', { class: 'gx' }, h('button', { class: 'ex', onclick: () => go(() => openGen(e.name)) }, h('span', { class: 'im', 'data-gen': e.name }, e.thumb ? h('img', { src: e.thumb, alt: '' }) : h('small', {}, '正在產生圖片…')), h('div', {}, h('b', {}, e.title), h('p', {}, `${AI_WHO[e.ai?.by] || 'AI'}・${e.cat}・${e.count} 個特徵・${ago(e.mtime)}${e.ai?.warnings?.length ? `・⚠ ${e.ai.warnings.length} 項提醒` : ''}`))),
     h('div', { class: 'acts' }, h('button', { class: 'btn sm', onclick: async () => { try { await keepGen(e.name); Object.assign(d, await apiJson('projects')); m.close(); startDlg(GEN); } catch (x) { toast(x.message, 'err'); } } }, '列入範例'), ibtn('trash', `刪除 ${e.title}`, async () => { if (await ask({ title: '刪除這個模型？', text: `「${e.title}」會移到專案資料夾的 .trash。`, ok: '刪除', danger: true })) { try { await api(genUrl(e.name), undefined, 'DELETE'); d.generated = d.generated.filter(q => q !== e); show(GEN); } catch (x) { toast(x.message, 'err'); } } })))));
-  let cat = null;
+  let cat = null, filled = false;
+  const fill = async () => { // 沒有縮圖的逐一補上，視窗關閉就停
+    if (filled) return; filled = true;
+    for (const e of d.generated.filter(q => !q.thumb)) {
+      if (!main.isConnected) return; if (!d.generated.includes(e)) continue;
+      try { e.thumb = await aiThumb(e.name); } catch { /* 顯示無法產生 */ }
+      main.querySelector(`[data-gen="${CSS.escape(e.name)}"]`)?.replaceChildren(e.thumb ? h('img', { src: e.thumb, alt: '' }) : h('small', {}, '無法產生圖片'));
+    }
+  };
   const pick = c => { find.value = ''; show(c); if (order.includes(c)) { us.cats[c] = (us.cats[c] || 0) + 1; api('usage', { cat: c }).catch(() => {}); } };
   const tile = o => h('button', { class: 'tile', onclick: () => pick(o) }, o === '全部' ? h('span', { class: 'im mix' }, order.slice(0, 4).map(q => h('img', { src: of(q)[0].thumb || '', alt: '' }))) : img(of(o)[0]), h('div', {}, h('b', {}, o), h('small', {}, `${of(o).length} 個`)));
   const often = () => order.filter(o => us.cats[o] > 1).sort((a, b) => us.cats[b] - us.cats[a]).slice(0, 4);
@@ -455,7 +473,7 @@ async function startDlg(first = null) {
     const fav = often();
     main.replaceChildren(...(c === null ? [...(recent.length ? [h('div', { class: 'sec' }, '最近使用', h('button', { class: 'lnk', onclick: () => { api('usage', { clear: true }).catch(() => {}); recent.length = 0; us.cats = {}; show(null); } }, '清除紀錄')), h('div', { class: 'recent last' }, recent.map(({ q, e }) => h('div', { class: 'rc' }, h('button', { onclick: () => go(() => openProject(e.name, q.example, q.example ? e.cat : null)) }, e.thumb ? h('img', { src: e.thumb, alt: '' }) : h('span', { class: 'ph' }), h('span', { style: { minWidth: 0 } }, h('b', {}, e.title), h('small', {}, q.example ? e.cat : '我的專案'))))))] : []), ...(fav.length ? [secT('常用類別'), h('div', { class: 'favs' }, fav.map(o => h('button', { class: 'btn', onclick: () => pick(o) }, o, h('small', {}, `開啟 ${us.cats[o]} 次`))))] : []), secT('選擇範例類別'), h('div', { class: 'tiles' }, ['最新', '全部', ...order].map(tile)), secT('我的專案'), rec]
       : c === GEN ? [secT(GEN), h('p', { class: 'note' }, 'AI 生成的模型會自動存在這裡。喜歡的按「列入範例」，就會編號並放進所屬類別。'), d.generated.length ? gens() : h('p', { class: 'none', style: { padding: 0 } }, '目前沒有。')]
-      : c === '我的專案' ? [secT('我的專案'), rec] : [secT(t ? `搜尋「${find.value.trim()}」：${l.length} 個` : c), l.length ? cards(l) : h('p', { class: 'none', style: { padding: 0 } }, '找不到符合的範例。')])); main.scrollTop = 0;
+      : c === '我的專案' ? [secT('我的專案'), rec] : [secT(t ? `搜尋「${find.value.trim()}」：${l.length} 個` : c), l.length ? cards(l) : h('p', { class: 'none', style: { padding: 0 } }, '找不到符合的範例。')])); main.scrollTop = 0; if (c === GEN) setTimeout(fill);
   }; show(typeof first === 'string' ? first : null);
   const m = modal({ title: 'EasyCAD', cls: 'start', head: h('div', { class: 'search' }, ic('search'), find), body: h('div', { class: 'cols' }, nav, h('div', { class: 'side' }, restore && h('div', { class: 'toast', style: { boxShadow: 'none', maxWidth: 'none' } }, h('span', { style: { flex: 1 } }, `上次關閉時「${au.doc.name}」尚未儲存。`), h('button', { class: 'btn sm pri', onclick: () => { m.close(); load(au.doc, au.file, true); } }, '還原')), h('div', { class: 'acts' }, h('button', { class: 'btn pri', autofocus: true, onclick: () => go(() => load({ name: '未命名零件' })) }, ic('new'), '空白零件'), h('button', { class: 'btn', onclick: () => $('#file-open').click() }, ic('open'), '開啟檔案…')), main)) }); startDlg.m = m;
 }
@@ -598,6 +616,7 @@ async function startJob(pv, req) {
   aiJobs.push(j); drawJobs(); aiTick ||= setInterval(tickJobs, 1000);
   try {
     j.r = await apiJson('ai/generate', { ...req, provider: pv });
+    aiThumb(j.r.saved || j.r.gen, !!j.r.saved).catch(() => {});
     toast(`${AI_WHO[pv]} 完成「${j.r.doc.name}」`, 'ok', { label: '開啟', run: () => openJob(j) });
   } catch (e) { j.err = e.message; if (!j.stop) toast(`${AI_WHO[pv]}：${e.message}`, 'err'); }
   j.done = true; drawJobs(); aiView?.refresh();

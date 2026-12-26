@@ -563,9 +563,11 @@ def ai_gen_keep(name: str):
 
 
 @app.put("/api/ai/generated/{name}/thumb")
-def ai_gen_thumb(name: str, body: dict):
-    """第一次開啟後由前端補上縮圖"""
-    p = gen_path(name)
+def ai_gen_thumb(name: str, body: dict, example: bool = False):
+    """由前端補上縮圖；example 表示生成時已直接列入範例，只補缺少的"""
+    p = EXAMPLES / (exporter.safe_name(name) + ".ecad") if example else gen_path(name)
+    if example and (not p.exists() or json.loads(p.read_text(encoding="utf-8")).get("thumb")):
+        raise FeatureError("找不到範例，或範例已有縮圖")
     if not re.match(r"data:image/(png|webp|jpeg);base64,", str(body.get("thumb"))):
         raise FeatureError("縮圖格式不正確")
     mt = p.stat().st_mtime

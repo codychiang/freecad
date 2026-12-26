@@ -258,6 +258,24 @@ export class Viewport {
   line(a, b, color = 0xf08c2e) {
     const l = new LineSegments2(new LineSegmentsGeometry().setPositions([...a, ...b]), new LineMaterial({ color, linewidth: 2.5, depthTest: false, transparent: true })); l.material.resolution.set(this.el.clientWidth, this.el.clientHeight); l.renderOrder = 9; return l;
   }
+  /** 不動目前畫面，另外替一組零件拍縮圖，並依實際佔比拉近 */
+  async shotOf(items, w = 480, h = 320) {
+    const ms = await Promise.all(items.map(i => getMesh(i.h))), sc = new T.Scene(), box = new T.Box3(), pts = [], mats = [];
+    sc.environment = this.scene.environment; sc.environmentIntensity = this.scene.environmentIntensity; lights(sc);
+    items.forEach((it, i) => {
+      const d = ms[i], g = new T.Group(); g.matrixAutoUpdate = false; g.matrix.copy(it.m); sc.add(g);
+      if (d.faces.length) { const m = material(it.color, it.mat); mats.push(m); g.add(new T.Mesh(d.g, m)); }
+      if (d.eg.attributes.position.count) { const m = new T.LineBasicMaterial({ color: 0x15181c, transparent: true, opacity: 0.6 }); mats.push(m); g.add(new T.LineSegments(d.eg, m)); }
+      if (d.bbox) for (let k = 0; k < 8; k++) { const p = new T.Vector3(d.bbox[k & 1][0], d.bbox[k >> 1 & 1][1], d.bbox[k >> 2][2]).applyMatrix4(it.m); pts.push(p); box.expandByPoint(p); }
+    });
+    if (box.isEmpty()) throw new Error('沒有可顯示的零件');
+    const cam = new T.PerspectiveCamera(35, w / h, 0.1, 1e5), c = box.getCenter(new T.Vector3()), r = Math.max(box.getSize(new T.Vector3()).length() / 2, 0.5), dir = new T.Vector3(1, -1.25, 0.85).normalize(); cam.up.set(0, 0, 1);
+    const put = d => { cam.position.copy(c).addScaledVector(dir, d); cam.near = d / 100; cam.far = d * 10; cam.lookAt(c); cam.updateProjectionMatrix(); cam.updateMatrixWorld(true); };
+    const d0 = r / Math.sin(cam.fov * Math.PI / 360); put(d0);
+    put(d0 * Math.min(1, 1.12 * Math.max(...pts.map(p => { const q = p.clone().project(cam); return Math.max(Math.abs(q.x), Math.abs(q.y)); }))));
+    const R = this.renderer, pr = R.getPixelRatio(); R.setPixelRatio(1); R.setSize(w, h, false); R.render(sc, cam);
+    const url = R.domElement.toDataURL('image/webp', 0.85); R.setPixelRatio(pr); this.resize(); this.render(); mats.forEach(m => m.dispose()); return url;
+  }
   shot(w = 480, h = 320, zoom = 1) {
     const hid = [this.grid, this.hi, this.ann, this.gizmo.getHelper()], vis = hid.map(o => o.visible); hid.forEach(o => o.visible = false); if (this.hovered) this.hovered.visible = false;
     const cam = this.persp.clone(), b = this.box(), c = b.isEmpty() ? new T.Vector3() : b.getCenter(new T.Vector3()), r = b.isEmpty() ? 40 : b.getSize(new T.Vector3()).length() / 2;
