@@ -92,7 +92,7 @@ export class Viewport {
     g.addEventListener('objectChange', () => { this.proxy.updateMatrixWorld(); this.moveLive(); if (g.dragging) this.cb.gizmoMove?.(this.proxy); });
     g.addEventListener('change', () => this.draw());
     new ResizeObserver(() => this.resize()).observe(el);
-    let down = null; this.boxInit(r.domElement);
+    let down = null; this.boxInit(r.domElement); this.tipInit(r.domElement);
     const c = r.domElement; o.addEventListener('change', () => { this.deep = null; });
     c.addEventListener('pointermove', e => { this.last = e; }); c.addEventListener('pointerleave', () => { this.last = this.deep = null; });
     c.addEventListener('pointerdown', e => { c.focus({ preventScroll: true }); down = [e.clientX, e.clientY, e.button]; this.justDragged = false; });
@@ -265,6 +265,28 @@ export class Viewport {
   }
 
   // ---------- 圈選 ----------
+  /** 游標是否在座標軸尖端的箭頭上：回傳軸與方向 */
+  tipAt(e) {
+    const g = this.gizmo; if (!this.gz || !g.enabled || g.mode !== 'translate' || g.dragging || !this.cb.canStep?.()) return null;
+    const c = this.proxy.position, r = this.renderer.domElement.getBoundingClientRect(), L = this.pxSize(c) * 86, at = p => { p.project(this.cam); return [r.left + (p.x + 1) / 2 * r.width, r.top + (1 - p.y) / 2 * r.height]; }, o = at(c.clone()); let best = null;
+    for (let k = 0; k < 3; k++) for (const s of [1, -1]) { const q = at(c.clone().setComponent(k, c.getComponent(k) + s * L)), d = Math.hypot(e.clientX - q[0], e.clientY - q[1]); if (Math.hypot(q[0] - o[0], q[1] - o[1]) > 24 && d < 14 && (!best || d < best.d)) best = { k, s, d }; }
+    return best;
+  }
+  /** 座標軸箭頭：點一下走一格、按住連續走；拖曳超過 4 px 才交給原本的拖曳 */
+  tipInit(c) {
+    let p = null, spot = null, over = false; const near = (a, e, r) => Math.hypot(e.clientX - a.x, e.clientY - a.y) <= r, stop = () => { if (p) clearTimeout(p.t); p = null; };
+    c.addEventListener('pointerdown', e => {
+      if (e.button || this.boxing) return; const q = spot && near(spot, e, 6) && this.cb.canStep?.() ? spot : this.tipAt(e); if (!q) return; // 零件走開後，停在原處仍可連點
+      e.stopImmediatePropagation(); e.preventDefault(); c.focus({ preventScroll: true }); c.setPointerCapture(e.pointerId); stop();
+      const o = p = { k: q.k, s: q.s, x: e.clientX, y: e.clientY, e, held: false }; spot = o; const tick = () => { if (p !== o) return; this.cb.gizmoStep(o.k, o.s, o.held); o.held = true; o.t = setTimeout(tick, 120); }; o.t = setTimeout(tick, 350);
+    }, true);
+    c.addEventListener('pointermove', e => {
+      if (!p) { if (spot && !near(spot, e, 6)) spot = null; const on = !e.buttons && !!(spot || this.tipAt(e)); if (on !== over) { over = on; c.style.cursor = on ? 'pointer' : ''; c.title = on ? '點一下移動 1 格，按住連續移動，拖曳可自由移動' : ''; } return; }
+      e.stopImmediatePropagation(); if (p.held || near(p, e, 4)) return; const d = p.e; stop(); spot = null; this.last = e; this.gizmo._onPointerDown(d); this.gizmo._onPointerMove(e);
+    }, true);
+    c.addEventListener('pointerup', e => { if (!p || e.button) return; e.stopImmediatePropagation(); const { k, s, held } = p; stop(); try { c.releasePointerCapture(e.pointerId); } catch { /* 已放開 */ } if (!held) this.cb.gizmoStep(k, s); }, true);
+    c.addEventListener('pointercancel', stop, true); addEventListener('blur', stop);
+  }
   /** Shift＋左鍵拖曳，或 boxing 為真時左鍵拖曳；要搶在轉視角之前處理 */
   boxInit(c) {
     this.boxing = false; let raf = 0;

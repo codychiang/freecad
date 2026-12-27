@@ -34,6 +34,7 @@ const vp = new Viewport($('#view'), {
     if (session || measuring) { throughMenu(e); return; } if (hit && !selIds().includes(hit.item.id)) select([{ id: hit.item.id }]); nodeMenu({ x: e.clientX, y: e.clientY }); },
   hover: hit => { faces?.over(hit); $('#st-main').textContent = hit ? describe(hit) : idle(); },
   gizmoEnd: p => gizmoEnd(p),
+  canStep: () => movable().length > 0, gizmoStep: (k, s, again) => { if (!(again && building())) adjust.nudge(k, s * adjust.step); },
   gizmoStart: () => { const ids = movable(); if (gz === 'translate' && ids.length) adjust.begin(ids, adjust.own(ids), vp.last || { clientX: 0, clientY: 0 }, () => vp.gizmo.dragging && gizmoMove(vp.proxy)); },
   gizmoMove: p => gizmoMove(p),
   canBox: () => !session && !measuring && !sk.active && !grab?.on,
@@ -1027,7 +1028,7 @@ const wizCtx = { vp, mo };
 const guideCtx = { vp, mo, cmd, openWizard: k => wiz.openWizardHub(wizCtx, k) };
 wizCtx.tour = () => gd.startTour(guideCtx);
 const tools = {};
-const tool = (id, label, fn, tip = '', cls = '') => tools[id] = h('button', { class: 'tool ' + cls, title: tip || label, onclick: e => e.currentTarget.classList.contains('dim') ? gd.explainUnavailableTool(id, guideCtx) : fn(e) }, ic(id), label);
+const tool = (id, label, fn, tip = '', cls = '') => tools[id] = h('button', { class: 'tool ' + cls, 'data-ic': id, title: tip || label, onclick: e => e.currentTarget.classList.contains('dim') ? gd.explainUnavailableTool(id, guideCtx) : fn(e) }, ic(id), label);
 const grp = (...k) => h('div', { class: 'grp' }, ...k), T_ = (id, tip) => tool(id, TYPES[id]?.n || id, () => cmd[id](), tip);
 $('#ribbon').append(
   grp(tool('sketch', '草圖', () => cmd.sketch(), '在平面上畫 2D 輪廓（K）', 'hero'), T_('extrude', '將草圖長出厚度，或切除實體（E）'), T_('revolve', '將草圖繞軸旋轉'), T_('loft', '在多個草圖之間過渡'), T_('sweep', '沿路徑掃出輪廓')),
@@ -1036,6 +1037,20 @@ $('#ribbon').append(
   grp(T_('fillet'), T_('chamfer'), T_('shell', '挖空實體並保留壁厚'), T_('hole', '依螺絲規格鑽孔'), T_('split'), T_('scale')),
   grp(T_('fuse', '合併選取的實體'), T_('cut', '第一個減去其餘實體'), T_('common', '保留重疊部分')), grp(tool('linear', '陣列', () => cmd.linear(), '線性陣列'), tool('polar', '環形', () => cmd.polar(), '環形陣列'), T_('mirror'), T_('group', '將零件組成組件')),
   grp(tool('join', '接合', () => cmd.join(), '點兩個零件要接在一起的位置，自動移過去裝好（J）'), tool('attach', '貼附', () => cmd.attach(), '把物件對齊到面或圓孔'), tool('auto', '自動組裝', () => cmd.auto(), '齒輪自動對齒、設定運轉並補上軸承、軸、防脫件與底座'), tool('glue', '黏合', () => cmd.glue(), '把選取的零件黏在一起移動；再按一次解除'), tool('measure', '量測', () => cmd.measure(), '量測距離、角度與尺寸（M）'), tool('common2', '檢查', () => cmd.check(), '檢查零件有沒有裝好：已接合、差一點、互相穿入、超出列印床（C）'), tool('section', '剖面', () => cmd.section(), '切開模型檢查內部')));
+/** 寬度不夠時，把右邊放不下的工具收進最右側小箭頭的下拉選單 */
+const moreB = h('button', { id: 'tool-more', class: 'tool', title: '更多工具', 'aria-label': '更多工具', 'aria-haspopup': 'menu', hidden: true, onclick: () => openMore(), onpointerenter: e => { if (e.pointerType === 'mouse' && !e.buttons && !document.querySelector('.menu')) openMore(true); } }, ic('down')); $('#ribbon').append(moreB);
+function openMore(hover) {
+  const out = []; for (const g of $('#ribbon').querySelectorAll('.grp')) { const l = [...g.children].filter(t => t.hidden); if (l.length) out.push(...(out.length ? [null] : []), ...l.map(t => ({ label: t.textContent, icon: t.dataset.ic, key: t.classList.contains('on') ? '使用中' : undefined, run: () => t.click() }))); }
+  const m = menu(moreB, out, hover); if (!hover) return;
+  let t = 0; const stay = () => clearTimeout(t), go = () => { stay(); t = setTimeout(() => { m.shut(); moreB.removeEventListener('pointerenter', stay); moreB.removeEventListener('pointerleave', go); }, 250); }; // 留一點時間讓滑鼠從箭頭移到選單
+  for (const e of [m, moreB]) { e.addEventListener('pointerenter', stay); e.addEventListener('pointerleave', go); }
+}
+function fitRibbon() {
+  const box = $('#ribbon'), all = [...box.querySelectorAll('.grp>.tool')], groups = [...box.querySelectorAll('.grp')], wide = () => groups.reduce((w, g) => w + g.getBoundingClientRect().width, 0) + (moreB.hidden ? 0 : moreB.offsetWidth) > Math.min(box.clientWidth, innerWidth) - 8;
+  all.forEach(t => { t.hidden = false; }); groups.forEach(g => { g.hidden = false; }); moreB.hidden = true; if (!wide()) return; moreB.hidden = false;
+  for (let i = all.length; i-- && wide();) { all[i].hidden = true; const g = all[i].parentNode; g.hidden = [...g.children].every(t => t.hidden); }
+}
+new ResizeObserver(fitRibbon).observe($('#ribbon')); addEventListener('resize', fitRibbon);
 const tb = (i, l, title, fn, cls = '') => h('button', { class: 'tb ' + cls, title, 'aria-label': title, onclick: fn }, ic(i), l && h('span', {}, l)), sp = () => h('span', { class: 'sep' });
 const uB = tb('undo', '', '復原（Ctrl+Z）', doUndo), rB = tb('redo', '', '重做（Ctrl+Y）', doRedo);
 $('#file-actions').append(sp(), tb('new', '新增', '新增（Ctrl+N）', newDoc), tb('open', '開啟', '開啟（Ctrl+O）', startDlg), tb('save', '儲存', '儲存（Ctrl+S）', () => save()), tb('search', '', '指令搜尋（Ctrl+K）', openPalette), tb('import', '匯入', '匯入 STEP、STL、OBJ、3MF', () => cmd.import()), sp(), uB, rB);

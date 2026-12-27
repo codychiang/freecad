@@ -74,7 +74,8 @@ export function ask({ title, text, value, ok = '確定', danger, cancel = '取�
   });
 }
 
-export function menu(anchor, items) {
+/** quiet：滑鼠移過去自動展開時不搶走焦點。回傳的 shut() 可關閉選單 */
+export function menu(anchor, items, quiet) {
   document.querySelector('.menu')?.remove();
   const m = h('div', { class: 'menu', role: 'menu' });
   const close = () => { m.remove(); removeEventListener('pointerdown', away, true); removeEventListener('keydown', key, true); };
@@ -90,9 +91,11 @@ export function menu(anchor, items) {
     m.append(h('button', { role: 'menuitem', disabled: !!it.disabled, onclick: () => { close(); it.run(); }, ...(it.over && { onpointerenter: it.over, onfocus: it.over }) }, it.icon && ic(it.icon), it.label, it.key && h('kbd', {}, it.key)));
   }
   document.body.append(m);
+  if (anchor.closest?.('#ribbon') && !anchor.offsetWidth) anchor = $('#tool-more'); // 收在小箭頭裡的工具自己也有選單
   const r = anchor.getBoundingClientRect ? anchor.getBoundingClientRect() : { left: anchor.x, bottom: anchor.y, top: anchor.y };
   m.style.left = Math.min(r.left, innerWidth - m.offsetWidth - 6) + 'px';
   m.style.top = Math.max(4, Math.min(r.bottom + 3, innerHeight - m.offsetHeight - 6)) + 'px';
-  setTimeout(() => { addEventListener('pointerdown', away, true); addEventListener('keydown', key, true); m.querySelector('button')?.focus({ preventScroll: true }); });
+  setTimeout(() => { if (!m.isConnected) return; addEventListener('pointerdown', away, true); addEventListener('keydown', key, true); if (!quiet) m.querySelector('button')?.focus({ preventScroll: true }); });
+  return Object.assign(m, { shut: close });
 }
 export const fmt = (v, d = 2) => (Math.abs(v) < 0.5 * 10 ** -d ? 0 : v).toLocaleString('en-US', { maximumFractionDigits: d });

@@ -261,11 +261,11 @@ export class Adjust {
     const c = this.pivot(ids), ax = new T.Vector3(+(k === 0), +(k === 1), +(k === 2)), D = new T.Matrix4().makeTranslation(...c).multiply(new T.Matrix4().makeRotationAxis(ax, deg * Math.PI / 180)).multiply(new T.Matrix4().makeTranslation(...c.clone().negate()));
     this.moveBy(D, this.own(ids), ids[0], null, 'turn' + ids);
   }
-  /** 3D 座標軸兩端的箭頭：單箭頭一格、雙箭頭五格 */
+  /** 3D 座標軸外側的雙箭頭：五格，外觀比照座標軸本身的實心箭頭。一格直接點座標軸本身的箭頭（viewport.js tipInit） */
   initTips() {
     this.tips = h('div', { id: 'axis-tips', hidden: true, onpointerleave: () => { this.still = false; this.placeTips(); } }); this.tip = [];
-    for (let k = 0; k < 3; k++) for (const s of [1, 5, -1, -5]) {
-      const n = Math.abs(s), l = `${'XYZ'[k]} 軸${s < 0 ? '減' : '加'} ${n} 格`, b = h('button', { class: 'at x' + k, title: `${l}，按住連續移動`, 'aria-label': l, html: `<svg viewBox="0 0 24 24"><path d="${n > 1 ? 'M5 5l7 7-7 7M12 5l7 7-7 7' : 'M9 5l7 7-7 7'}"/></svg>` });
+    for (let k = 0; k < 3; k++) for (const s of [5, -5]) {
+      const n = Math.abs(s), l = `${'XYZ'[k]} 軸${s < 0 ? '減' : '加'} ${n} 格`, b = h('button', { class: 'at x' + k, title: `${l}，按住連續移動`, 'aria-label': l, html: '<svg viewBox="0 0 54 24"><circle cx="4" cy="12" r="1.800"/><circle cx="12" cy="12" r="1.800"/><circle cx="20" cy="12" r="1.800"/><path d="M27 6.500L39 12L27 17.500zM40 6.500L52 12L40 17.500z"/></svg>' });
       b.addEventListener('pointerenter', () => { this.still = true; }); b.addEventListener('pointerleave', () => { this.still = false; this.placeTips(); }); // 游標停在按鈕上時不移走，才能連續點
       this.repeat(b, () => this.nudge(k, r4(s * this.step)), true); this.tips.append(b); this.tip.push([k, s, b]);
     }
@@ -275,7 +275,7 @@ export class Adjust {
     const c = vp.proxy.position, w = vp.el.clientWidth, H = vp.el.clientHeight, L = vp.pxSize(c) * 100, at = p => { const q = p.clone().project(vp.cam); return [(q.x + 1) / 2 * w, (1 - q.y) / 2 * H]; }, o = at(c);
     for (const [k, s, b] of this.tip) {
       const e = at(c.clone().setComponent(k, c.getComponent(k) + Math.sign(s) * L)), d = Math.hypot(e[0] - o[0], e[1] - o[1]); b.hidden = d < 28; if (b.hidden) continue; // 軸幾乎正對鏡頭時看不出方向，不顯示
-      const u = [(e[0] - o[0]) / d, (e[1] - o[1]) / d], r = d + (Math.abs(s) > 1 ? 46 : 18); b.style.transform = `translate(${o[0] + u[0] * r}px,${o[1] + u[1] * r}px) translate(-50%,-50%) rotate(${Math.atan2(u[1], u[0])}rad)`;
+      const u = [(e[0] - o[0]) / d, (e[1] - o[1]) / d], r = d + 27; b.style.transform = `translate(${o[0] + u[0] * r}px,${o[1] + u[1] * r}px) translate(-50%,-50%) rotate(${Math.atan2(u[1], u[0])}rad)`;
     }
   }
   /** 按下先走一次，按住就連續走；鍵盤操作只走一次 */
