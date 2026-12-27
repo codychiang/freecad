@@ -1,7 +1,7 @@
 """產生 examples/ 4 號以後的範例：列印機配件與可動玩具。用法：make_more.py [編號…]"""
 import sys
 
-from _doc import Doc, Z
+from _doc import Doc, Z, wanted
 
 ACC, TOY = "列印機配件", "可動玩具"
 X90, XN90, Y90, YN90 = [90, 0, 0], [-90, 0, 0], [0, 90, 0], [0, -90, 0]  # +Z 轉到 -Y、+Y、+X、-X
@@ -271,5 +271,5 @@ def e18():
 
 
 if __name__ == "__main__":
-    for k in sys.argv[1:] or range(4, 19):
+    for k in [n for n in range(4, 19) if wanted(n, sys.argv[1:]) and (not sys.argv[1:] or str(n) in sys.argv[1:])]:
         globals()[f"e{k}"]()

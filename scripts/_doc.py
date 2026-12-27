@@ -9,6 +9,19 @@ from easycad.engine import Evaluator, describe_edge, describe_face  # noqa: E402
 from easycad.meshio import bounds  # noqa: E402
 
 
+# 不在範例庫的編號：重複、太相似，或沒有收錄（645、754、762、840、843、845）。再刪範例時請加在這裡
+REMOVED = {n for q in """
+3 5~7 9 13~16 18 101~108 110~147 149~156 158~161 201 203~214 216~224 226~242 244~276 278~282 301~334 336~342 344~346
+401~449 501~504 506~512 514~522 524~525 527~531 533~539 541~542 601~631 633~635 645 701~738 740~748 754 762 801~828 830~832 840 843 845
+901~903 905~912 914~916 918~921 924~929 931~932 1001 1003~1008 1011~1012 1014~1021 1023 1025~1036 1101~1103 1105~1107 1109~1110 1112~1139
+""".split() for a, _, b in [q.partition("~")] for n in range(int(a), int(b or a) + 1)}
+
+
+def wanted(no, asked=()):
+    """這個編號要不要產生：有指定就做；沒指定時只補缺少的，不重做已移除的，也不覆蓋現有檔案"""
+    return str(no) in asked or no not in REMOVED and not any((ROOT / "examples").glob(f"{no}-*.ecad"))
+
+
 class Doc:
     def __init__(self, name, desc, cat="機構展示", **params):
         self.d = {"name": name, "desc": desc, "cat": cat, "params": [{"name": k, "expr": v} for k, v in params.items()], "nodes": []}
