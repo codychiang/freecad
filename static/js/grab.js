@@ -24,7 +24,7 @@ export class Grab {
     btn.title += (btn.title ? '；' : '') + '按住拖曳可直接' + (mode === 'move' ? '移動' : '旋轉');
     btn.addEventListener('pointerdown', e => { if (e.button === 0) this.press = { x: e.clientX, y: e.clientY, mode }; }); return btn;
   }
-  /** 在 3D 畫面按住零件拖曳：只在水平面移動，抓住的那一點跟著滑鼠 */
+  /** 在 3D 畫面按住零件拖曳：抓住的那一點跟著滑鼠 */
   part(p, e) {
     this.at = [p.x, p.y]; this.start('move', 'mouse', p.q.point.clone()); if (!this.on) return;
     this.at = [e.clientX, e.clientY]; this.keys = e; this.move();
@@ -57,8 +57,7 @@ export class Grab {
     if (o.mode === 'move') {
       const v = new T.Vector3();
       if (num !== null) v.setComponent(o.axis ?? 0, num);
-      else { const a = this.point(o.p0), b = this.point(this.at); if (a && b) v.copy(b).sub(a).multiplyScalar(fine); if (o.grip && o.axis === null) v.z = 0; // 直接拖零件時不改高度
-        for (let k = 0; k < 3; k++) v.setComponent(k, step ? Math.round(v.getComponent(k)) : r2(v.getComponent(k))); }
+      else { const a = this.point(o.p0), b = this.point(this.at); if (a && b) v.copy(b).sub(a).multiplyScalar(fine); for (let k = 0; k < 3; k++) v.setComponent(k, step ? Math.round(v.getComponent(k)) : r2(v.getComponent(k))); }
       o.D = this.adjust.stick(new T.Matrix4().makeTranslation(v), { clientX: this.at[0], clientY: this.at[1] }, o.axis === null ? [1, 1, 1] : [0, 1, 2].map(k => +(k === o.axis)), !o.used || num !== null || !!this.keys.altKey || !!this.keys.shiftKey || !!step, !!this.keys.altKey); v.setFromMatrixPosition(o.D); text = o.axis === null && num === null ? `移動 X ${r2(v.x)}　Y ${r2(v.y)}　Z ${r2(v.z)} mm` : `移動 ${'XYZ'[o.axis ?? 0]} ${r2(v.getComponent(o.axis ?? 0))} mm`;
     } else {
       const s = o.c.clone().project(this.vp.cam), r = this.vp.renderer.domElement.getBoundingClientRect(), q = [r.left + (s.x + 1) / 2 * r.width, r.top + (1 - s.y) / 2 * r.height], an = p => Math.atan2(-(p[1] - q[1]), p[0] - q[0]);
@@ -70,7 +69,7 @@ export class Grab {
   }
   guide() {
     const o = this.on; this.out = h('b', { class: 'num' }); const lock = k => h('button', { class: 'btn sm ax' + (o.axis === k ? ' on' : ''), title: `鎖定 ${'XYZ'[k]} 軸`, onclick: () => this.axis(k) }, 'XYZ'[k]);
-    this.hint.replaceChildren(this.out, h('span', { class: 'axs' }, [0, 1, 2].map(lock)), h('small', {}, o.held === 'mouse' ? '放開完成，Esc 取消' : '左鍵確定，右鍵或 Esc 取消；可直接輸入數字', o.mode === 'move' ? '；按住 Alt 可自由穿過、不吸附' : ''), h('p', { class: 'say', role: 'status' }));
+    this.hint.replaceChildren(this.out, h('span', { class: 'axs' }, [0, 1, 2].map(lock)), h('small', {}, o.held === 'mouse' ? '放開完成，Esc 取消' + (o.mode === 'move' ? '；按 Z 只上下移動' : '') : '左鍵確定，右鍵或 Esc 取消；可直接輸入數字', o.mode === 'move' ? '；按住 Alt 可自由穿過、不吸附' : ''), h('p', { class: 'say', role: 'status' }));
     const L = this.vp.radius * 20 || 1000; this.vp.annotate(o.axis === null ? [] : [this.vp.line(o.c.clone().setComponent(o.axis, -L).toArray(), o.c.clone().setComponent(o.axis, L).toArray(), COL[o.axis])]);
   }
   axis(k) { const o = this.on; o.axis = o.axis === k && o.mode === 'move' ? null : k; o.sum = 0; o.p1 = null; if (o.mode === 'rotate') o.p0 = [...this.at]; this.guide(); this.move(); }

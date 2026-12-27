@@ -428,7 +428,8 @@ def flow_partdrag(u):
     fresh("b"); a = at(70, 0, 10); pg.mouse.move(*a); pg.wait_for_timeout(120); assert J("document.querySelector('#view canvas').style.cursor") == "move"; a = at(110, 0, 10); pg.mouse.move(*a); pg.wait_for_timeout(120); assert J("document.querySelector('#view canvas').style.cursor") == "move"; pg.mouse.move(*at(30, -60, 0)); pg.wait_for_timeout(120); assert J("document.querySelector('#view canvas').style.cursor") == ""
     fresh(); J("()=>{const x=EasyCAD.vp.items.find(x=>x.id==='b');EasyCAD.select([{id:'b',sub:{kind:'edge',i:0,h:x.h,m:x.m,info:x.d.edges[0]}}])}"); settle(pg); c = cam(); drag(at(70, 0, 10), at(70, -45, 10)); assert pos()[1][1] < -40 and cam() == c  # 選到邊也一樣是移動
     fresh("b"); J("()=>EasyCAD.commit(d=>{d.layers=[{id:'L',name:'x',visible:true,locked:true}];d.nodes[1].layer='L'})"); settle(pg); J("EasyCAD.select([{id:'b'}])"); a = at(70, 0, 10); drag(a, (a[0] + 60, a[1] + 20)); assert pos() == P0; J("EasyCAD.select([])"); drag(a, (a[0] + 60, a[1] + 20)); assert pos() == P0  # 鎖定
-    fresh("b"); J("EasyCAD.vp.view([0,-1,0])"); pg.wait_for_timeout(600); a = at(70, -10, 5); drag(a, (a[0] + 40, a[1] - 60)); q = pos(); assert q[1][0] > 71 and q[1][2] == 0, q  # 側視：只左右、不上下
+    fresh("b"); J("EasyCAD.vp.view([0,-1,0])"); pg.wait_for_timeout(600); a = at(70, -10, 5); drag(a, (a[0] + 40, a[1] - 60)); q = pos(); assert q[1][0] > 71 and q[1][2] > 5 and q[1][1] == 0, q  # 側視：可以往上拖
+    fresh("b"); a = at(70, 0, 10); drag(a, (a[0], a[1] - 60), stop=lambda: (pg.keyboard.press("z"), pg.wait_for_timeout(60))); q = pos(); assert q[1][:2] == [70, 0] and q[1][2] > 5, q  # 斜視：拖到一半按 Z 只上下
     fresh("b"); a = at(70, 0, 10); drag(a, at(30, 0, 10)); q = pos(); assert not (q[1][0] < 39.9 and q[1][2] < 19.9), q  # 不會插進底板
 
 
