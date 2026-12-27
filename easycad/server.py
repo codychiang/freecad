@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import re
+import threading
 import time
 from urllib.parse import quote, urlparse
 
@@ -12,7 +13,7 @@ from fastapi import FastAPI, File, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from . import __version__, ai, ai_agy, ai_claude, assembly, automate, bambu, exporter, library, meshio, motion, sketch
+from . import __version__, ai, ai_agy, ai_claude, assembly, automate, bambu, exporter, joints, library, meshio, motion, sketch
 from .engine import BLOBS, LOCK, LRU, PROGRESS, Evaluator, FeatureError, describe_edge, describe_face, load_blob, match_ref
 from .expr import ExprError, resolve_params
 from .paths import DATA, EXAMPLES, EXPORTS, GENERATED, PROJECTS, STATIC
@@ -134,6 +135,41 @@ def automate_snap(body: dict):
     with LOCK:
         m = np.array(body["m"], float).reshape(4, 4).T
         return automate.snap(body["doc"], body["id"], m, body.get("r", 3), body.get("skip") or (), body.get("only"))
+
+
+@app.post("/api/joints/check")
+def joints_check(body: dict):
+    """接合狀況；內部逐對取鎖，不會卡住編輯。"""
+    joints.JOB[0] += 1
+    return joints.check(body["doc"], body.get("bed") or (256, 256), joints.JOB[0])
+
+
+@app.post("/api/joints/stop")
+async def joints_stop():
+    joints.JOB[0] += 1
+    return {"ok": True}
+
+
+@app.post("/api/joints/fix")
+def joints_fix(body: dict):
+    joints.JOB[0] += 1
+    with LOCK:
+        bed = body.get("bed") or (256, 256)
+        return joints.fix_all(body["doc"], body["items"], bed) if "items" in body else joints.fix(body["doc"], body["item"], body["how"], bed)
+
+
+@app.post("/api/joints/mate")
+def joints_mate(body: dict):
+    joints.JOB[0] += 1
+    with LOCK:
+        return joints.mate(body["doc"], body["a"], body["b"], body.get("opts"))
+
+
+@app.post("/api/joints/solve")
+def joints_solve(body: dict):
+    joints.JOB[0] += 1
+    with LOCK:
+        return joints.solve(body["doc"], body["moved"])
 
 
 @app.post("/api/print")
@@ -287,12 +323,20 @@ def store_blob(data):
 
 
 def write_atomic(path, text):
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(text, encoding="utf-8")
-    os.replace(tmp, path)
+    with WRITE:  # 兩個請求同時寫會搶同一個暫存檔
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(text, encoding="utf-8")
+        for k in range(6):
+            try:
+                return os.replace(tmp, path)
+            except PermissionError:  # Windows：檔案正被讀取或防毒掃描，稍後再試
+                if k == 5:
+                    raise
+                time.sleep(.05 * (k + 1))
 
 
 ENTRIES = {}
+WRITE = threading.Lock()
 USAGE = DATA / "usage.json"
 
 

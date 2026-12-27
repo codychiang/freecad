@@ -57,17 +57,17 @@ export class Adjust {
   loc(id) { const l = S.res.nodes[id]?.loc; return l && mat4(l); }
   near(id, M, extra = {}) { return apiJson('snap', { doc: { params: S.doc.params, nodes: S.doc.nodes, layers: S.doc.layers }, id, m: M.elements, r: this.range(), skip: this.ids(id), ...extra }); }
   /** 以世界變換 D 移動一組物件；main 為主要物件，motion 為吸附時算出的連動 */
-  moveBy(D, ids, main, motion) {
-    const L = ids.map(i => [i, this.loc(i)]).filter(q => q[1]);
-    commit(() => {
-      for (const [i, l] of L) {
-        const n = node(i), a = this.placeOf(D.clone().multiply(l)), o = this.placeOf(l);
-        for (const k of ['pos', 'rot']) n[k] = a[k].map((v, j) => Math.abs(v - o[k][j]) < 2e-4 ? n[k]?.[j] ?? v : r4(v));
-        moveMotion(n.motion, D);
-      }
-      if (motion && main && (!node(main).motion?.kind || node(main).motion.kind === 'rotate')) node(main).motion = motion;
-    });
-    this.renderProps();
+  moveBy(D, ids, main, motion) { commit(() => { this.shift(ids.map(i => [i, D])); if (motion && main) this.setMotion(main, motion); }); this.renderProps(); }
+  /** 目前所有頂層零件的世界變換 */
+  locs() { return Object.fromEntries(roots().map(n => [n.id, this.loc(n.id)]).filter(q => q[1])); }
+  setMotion(id, m) { const n = node(id); if (!n.motion?.kind || n.motion.kind === 'rotate') n.motion = m; }
+  /** 在 commit／amend 內呼叫：[[id, 世界變換]]；沒動到的欄位保留原本的算式 */
+  shift(list, locs) {
+    for (const [i, D] of list) {
+      const n = node(i), l = locs ? locs[i] : this.loc(i); if (!n || !l) continue; const a = this.placeOf(D.clone().multiply(l)), o = this.placeOf(l);
+      for (const k of ['pos', 'rot']) n[k] = a[k].map((v, j) => Math.abs(v - o[k][j]) < 2e-4 ? n[k]?.[j] ?? v : r4(v));
+      moveMotion(n.motion, D);
+    }
   }
   /** 放到指定位置；附近有可吸附的目標就貼上去 */
   async drop(id, M, snap = true) {
@@ -79,12 +79,12 @@ export class Adjust {
     else if (r.warn) toast(r.warn, 'err');
   }
   /** 拖曳途中的提示 */
-  async dragging(id, M) {
+  async dragging(id, M, always) {
     this.last = [id, M.clone()]; if (this.busy || !this.magnet) return; this.busy = true;
-    try { while (this.last) { const [i, m] = this.last; this.last = null; const r = await this.near(i, m); if (this.vp.gizmo.dragging) this.say(r.m ? `放開會吸附：${r.text}` : r.warn || '', !r.m); await wait(60); } } catch { /* 下次再試 */ }
+    try { while (this.last) { const [i, m] = this.last; this.last = null; const r = await this.near(i, m); if (always ? document.querySelector('#hint .say') : this.vp.gizmo.dragging) this.say(r.m ? `放開會吸附：${r.text}` : r.warn || '', !r.m); await wait(60); } } catch { /* 下次再試 */ }
     this.busy = false;
   }
-  say(t, bad) { const e = this.box.querySelector('.say'); if (e) { e.textContent = t; e.classList.toggle('bad', !!bad); } }
+  say(t, bad) { for (const e of document.querySelectorAll('#adjust-box .say,#hint .say')) { e.textContent = t; e.classList.toggle('bad', !!bad); } }
   nudge(k, s) { const n = this.one(); if (!n) return; const v = [0, 0, 0]; v[k] = s; translate(this.ids(n.id), v, 'nudge' + n.id); this.renderProps(); }
   /** 方向鍵：依目前視角決定左右與前後 */
   arrow(key, e) {
@@ -113,7 +113,7 @@ export class Adjust {
       h('div', { class: 'orbit', hidden: true }),
       h('label', { class: 'chk' }, h('input', { type: 'checkbox', checked: this.magnet, onchange: e => { this.magnet = e.target.checked; keep('magnet', this.magnet); } }), '拖近時自動吸附'),
       g > 1 && h('div', { class: 'nl' }, `和 ${g - 1} 件黏在一起`, h('button', { class: 'btn sm', onclick: () => { unglue([n.id]); this.update(); } }, '解除')),
-      g > 1 && h('label', { class: 'chk' }, h('input', { type: 'checkbox', checked: this.solo, onchange: e => { this.solo = e.target.checked; this.key = null; this.gizmoRefresh(); } }), '只動這一件'),
+      g > 1 && h('label', { class: 'chk' }, h('input', { type: 'checkbox', checked: this.solo, onchange: e => { this.solo = e.target.checked; this.key = null; this.gizmoRefresh(); } }), S.doc.joints?.length ? '只動這一件（接合的會跟著）' : '只動這一件'),
       h('p', { class: 'say', role: 'status' }), h('p', { class: 'note' }, '也可用方向鍵移動，PageUp／PageDown 升降；Shift 加快、Alt 放慢。')].filter(Boolean));
   }
   async findMesh(n) {
@@ -161,7 +161,7 @@ export function autoDialog(ids, ctx) {
   const apply = async () => {
     const r = res, bad = chk && chk !== 'run' && chk.hits.length, g = 'g' + Math.random().toString(36).slice(2, 8); open = false; m.close();
     if (st.glue) for (const n of r.doc.nodes) if (r.group.includes(n.id)) n.glue = g;
-    commit(d => { d.params = r.doc.params; d.nodes = r.doc.nodes; }); select([]);
+    commit(d => { d.params = r.doc.params; d.nodes = r.doc.nodes; const own = new Set(r.group), rest = (d.joints || []).filter(j => !(j.auto && (own.has(j.a) || own.has(j.b))) && d.nodes.some(n => n.id === j.a) && d.nodes.some(n => n.id === j.b)); d.joints = [...rest, ...(r.joints || [])]; if (!d.joints.length) delete d.joints; }); select([]);
     toast(bad ? '已套用，但仍有零件重疊，請依提示調整' : '已組裝完成', bad ? 'err' : 'ok'); const my = S.doc;
     for (let i = 0; i < 400 && (building() || i < 2); i++) await wait(100); if (S.doc !== my) return;
     ctx.vp.fit(); if (!bad && Object.keys(S.res.motion || {}).length > 1) ctx.play();

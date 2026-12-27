@@ -95,7 +95,28 @@ export class Viewport {
     let raf = 0;
     c.addEventListener('pointermove', e => { if (e.buttons || raf) return; raf = requestAnimationFrame(() => { raf = 0; if (!g.dragging) this.hover(this.hit(e)); }); });
     c.addEventListener('pointerleave', () => this.hover(null));
+    // 選取外框：把選取的零件畫成遮罩，再描出整件的輪廓（被擋住的部分也看得到）
+    this.outl = []; this.rt = new T.WebGLRenderTarget(1, 1); this.maskScene = new T.Scene(); this.maskScene.matrixWorldAutoUpdate = false;
+    this.edge = new T.Scene(); this.edgeCam = new T.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+    this.edgeMat = new T.ShaderMaterial({ transparent: true, depthTest: false, depthWrite: false, uniforms: { m: { value: this.rt.texture }, px: { value: new T.Vector2() }, w: { value: 2.5 } }, vertexShader: 'varying vec2 u;void main(){u=uv;gl_Position=vec4(position.xy,0.,1.);}',
+      fragmentShader: 'varying vec2 u;uniform sampler2D m;uniform vec2 px;uniform float w;void main(){vec2 c=texture2D(m,u).rg,a=vec2(0.);for(int i=0;i<16;i++){float t=float(i)*.3927;vec2 d=vec2(cos(t),sin(t))*px;a=max(a,max(texture2D(m,u+d*w).rg,texture2D(m,u+d*w*.5).rg));}vec2 e=a*(1.-c);if(e.r>.4)gl_FragColor=vec4(1.,.62,.18,1.);else if(e.g>.4&&c.r<.5)gl_FragColor=vec4(.36,.68,1.,.95);else discard;}' });
+    this.edge.add(new T.Mesh(new T.PlaneGeometry(2, 2), this.edgeMat));
     this.resize();
+  }
+  /** main、rel：要描橘色與藍色外框的頂層物件 */
+  outline(main, rel) {
+    for (const o of this.maskScene.children) o.material.dispose(); this.maskScene.clear(); this.outl = [];
+    for (const x of this.items) {
+      const a = main.includes(x.id), b = !a && rel.includes(x.id); if (!x.mesh || !(a || b)) continue;
+      const o = new T.Mesh(x.d.g, new T.MeshBasicMaterial({ color: a ? 0xff0000 : 0x00ff00, side: T.DoubleSide, toneMapped: false, clippingPlanes: this.clip ? [this.clip] : null })); o.matrixAutoUpdate = false; o.matrix = x.g.matrix; this.maskScene.add(o); this.outl.push(o);
+    }
+  }
+  drawOutline() {
+    const R = this.renderer, s = R.getDrawingBufferSize(new T.Vector2()); if (this.rt.width !== s.x || this.rt.height !== s.y) this.rt.setSize(s.x, s.y);
+    this.edgeMat.uniforms.px.value.set(1 / s.x, 1 / s.y); this.edgeMat.uniforms.w.value = 2.6 * R.getPixelRatio();
+    for (const o of this.outl) o.matrixWorld.copy(o.matrix);
+    R.setRenderTarget(this.rt); R.setClearColor(0, 1); R.clear(); R.render(this.maskScene, this.cam); R.setRenderTarget(null); R.setClearColor(0, 0);
+    R.autoClear = false; R.render(this.edge, this.edgeCam); R.autoClear = true;
   }
   resize() {
     const w = this.el.clientWidth || 1, h = this.el.clientHeight || 1;
@@ -118,7 +139,7 @@ export class Viewport {
     const R = Math.max(this.pxSize() * 3500, (this.radius || 50) * 6);
     u.s.value = Math.max(k, 1); u.r.value = R; u.c.value.set(t.x, t.y); this.grid.scale.set(R * 2, R * 2, 1); this.grid.position.set(t.x, t.y, -0.01);
     if (this.cam === this.persp) { const q = this.cam.position.distanceTo(t); this.persp.near = Math.max(q / 500, 0.01); this.persp.far = q * 60 + (this.radius || 0) * 20; this.persp.updateProjectionMatrix(); }
-    this.renderer.render(this.scene, this.cam); this.cb.camera?.(this.cam);
+    this.renderer.render(this.scene, this.cam); if (this.outl.length) this.drawOutline(); this.cb.camera?.(this.cam);
   }
   /** 目標點處一個像素對應的長度 */
   pxSize(at) {
@@ -185,6 +206,12 @@ export class Viewport {
   }
   view(dir) { const v = new T.Vector3(...dir); if (!v.x && !v.y) v.y = -1e-4 * Math.sign(v.z || 1); this.look(this.box().isEmpty() ? new T.Vector3() : this.box().getCenter(new T.Vector3()), this.radius || 50, v); }
 
+  /** 繞目前中心旋轉視角（弧度） */
+  spin(az, pol) {
+    const t = this.orbit.target, v = this.cam.position.clone().sub(t), r = v.length(), a = Math.atan2(v.y, v.x) - az, p = Math.min(Math.PI - 1e-3, Math.max(1e-3, Math.acos(v.z / r) - pol));
+    this.cam.position.set(t.x + r * Math.sin(p) * Math.cos(a), t.y + r * Math.sin(p) * Math.sin(a), t.z + r * Math.cos(p)); this.orbit.update(); this.draw();
+  }
+
   ray(e) {
     const r = this.renderer.domElement.getBoundingClientRect(), rc = new T.Raycaster();
     rc.setFromCamera(new T.Vector2((e.clientX - r.left) / r.width * 2 - 1, -(e.clientY - r.top) / r.height * 2 + 1), this.cam); return rc;
@@ -220,10 +247,10 @@ export class Viewport {
   }
   /** sels: [{id, sub}]；sub 以 h+i 對應 */
   highlight(sels) {
-    this.sels = sels; this.hi.traverse(o => { o.material?.dispose?.(); }); this.hi.clear();
+    this.sels = sels; const main = sels.filter(s => !s.only).map(s => s.id); this.outline(main, main.length ? this.related || [] : []); this.hi.traverse(o => { o.material?.dispose?.(); }); this.hi.clear();
     for (const s of sels) {
       for (const x of this.items) if (x.id === s.id && x.mesh && !s.only) {
-        this.hi.add(this.subMesh(x, 'body', 0, 0xf08c2e, 0.09));
+        this.hi.add(this.subMesh(x, 'body', 0, 0xf08c2e, 0.2));
         if (x.line) { const l = new T.LineSegments(x.d.eg, new T.LineBasicMaterial({ color: 0xff9a3c, clippingPlanes: this.clip ? [this.clip] : null })); l.matrixAutoUpdate = false; l.matrix = x.g.matrix; l.renderOrder = 4; this.hi.add(l); }
       }
       else if (x.id === s.id && x.kind === 'sketch') x.d.edges.forEach((_, i) => this.hi.add(this.subMesh(x, 'edge', i, 0xffc27d, 1, 3)));

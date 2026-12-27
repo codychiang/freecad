@@ -140,7 +140,7 @@ export function explainUnavailableTool(id, ctx) {
     fuse: ['「聯集」需要至少 2 個獨立實體：請按住 Ctrl 點選兩個相交的零件再合併。', null, null],
     cut: ['「差集」需要至少 2 個獨立實體：按住 Ctrl 先選「要保留的主體」、再選「要切掉的刀具」。', '散熱開孔精靈', () => ctx.openWizard('vent')],
     common: ['「交集」需要至少 2 個重疊的獨立實體：按住 Ctrl 複選兩個物件後保留重疊區。', null, null],
-    common2: ['「干涉檢查」需要畫面上至少有 2 個零件，用來自動偵測組裝時是否互相穿透。', '齒輪精靈示範', () => ctx.openWizard('gear')],
+    common2: ['「組裝檢查（C）」需要先有零件，會標出已接合、沒貼平、互相穿入與超出列印床的地方。', '齒輪精靈示範', () => ctx.openWizard('gear')],
     attach: ['「貼附」可把零件精準貼到另一個零件的面或圓孔上：請先建立並選取一個零件。', '開啟零件庫', () => ctx.cmd.library()],
     measure: ['「量測（M）」需要先有模型，依序點選兩個面或邊即可測最短距離、圓心距與夾角。', null, null],
     section: ['「剖面」需要先有模型，可沿 X / Y / Z 切開檢查內部卡扣與防脫間隙。', null, null],
@@ -283,6 +283,7 @@ export const EXPORT_FORMAT_TIPS = {
 export function diagnoseError(err, nodeType) {
   if (!err) return '';
   const s = String(err);
+  if (/尚未選取/.test(s)) return '💡 排錯建議：請點下方「點選…」在 3D 模型上點擊目標邊或面，或將「套用邊線」改為「垂直邊／頂面外緣」即可免手動點選。';
   if (/圓角|fillet/i.test(s) || nodeType === 'fillet') return '💡 排錯建議：圓角半徑不可大於或等於相鄰邊厚的一半；請把「半徑」調小（例如 0.8 或 1.5），或將「套用邊線」改為「垂直邊」。';
   if (/倒角|chamfer/i.test(s) || nodeType === 'chamfer') return '💡 排錯建議：倒角距離過大導致面消失，請調小「距離」（例如 0.5～1 mm）。';
   if (/薄殼|shell|開口/i.test(s) || nodeType === 'shell') return '💡 排錯建議：請點「開口面 → 點選…」在 3D 模型上點選要挖開的平面，並確認「厚度」小於零件最小寬度的一半。';
@@ -298,7 +299,7 @@ export function diagnoseError(err, nodeType) {
 export function startTour(ctx) {
   document.getElementById('ecad-tour')?.remove();
   const STEPS = [
-    ['#ribbon', '1/8 建模工具列', '從左到右依序是「2D 草圖→3D 成形」、「基本體」、「240 種標準零件庫與 54 項精靈工具」、「圓角／薄殼／鑽孔」、「聯集／差集」與「貼附／量測／干涉／剖面」。即使點到目前還不能用的按鈕，也會跳出步驟引導！'],
+    ['#ribbon', '1/8 建模工具列', '從左到右依序是「2D 草圖→3D 成形」、「基本體」、「240 種標準零件庫與 54 項精靈工具」、「圓角／薄殼／鑽孔」、「聯集／差集」與「接合／貼附／量測／檢查／剖面」。即使點到目前還不能用的按鈕，也會跳出步驟引導！'],
     ['#ribbon .tool.hero', '2/8 2D 草圖與精靈工具', '新手最快上手的兩條路：點「草圖 (K)」畫平面輪廓再按「擠出 (E)」；或直接點「精靈工具 (W)」一步步自動生成齒輪組、連桿、外殼盒、Gridfinity 收納盒、放樣與掃掠彎管！'],
     ['#tree', '3/8 模型樹（特徵歷史）', '這裡列出所有頂層零件，展開箭頭可隨時回頭修改被聯集／差集包住的舊特徵或草圖。想設定零件運動動畫時，點這裡最外層的零件名稱最準確！'],
     ['#layers-panel', '4/8 圖層管理', '複雜機構可依部位分圖層（如底盤、外殼、齒輪），一鍵隱藏外殼檢查內部，或鎖定防誤點。'],
@@ -314,7 +315,8 @@ export function startTour(ctx) {
   wrap.append(ring, card);
   document.body.appendChild(wrap);
 
-  const close = () => { removeEventListener('resize', place); wrap.remove(); };
+  const close = () => { removeEventListener('resize', place); removeEventListener('keydown', key, true); wrap.remove(); };
+  const key = e => { if (e.key !== 'Escape') return; e.preventDefault(); e.stopPropagation(); close(); };
   const place = () => {
     const [sel, title, desc] = STEPS[idx];
     const el = document.querySelector(sel);
@@ -326,11 +328,12 @@ export function startTour(ctx) {
       height: Math.min(innerHeight - 4, r.height + 8) + 'px',
     });
     card.replaceChildren(
-      h('div', { class: 'fg-head' }, h('b', {}, '🧭 ' + title), h('button', { class: 'lnk', onclick: close }, '結束導覽 ×')),
+      h('div', { class: 'fg-head' }, h('b', {}, '🧭 ' + title), h('button', { class: 'ib', title: '停止教學（Esc）', 'aria-label': '停止教學', onclick: close }, ic('x'))),
       h('p', { style: { margin: '8px 0 12px', fontSize: '12.5px', lineHeight: '1.6', color: 'var(--text)' } }, desc),
       h('div', { class: 'acts', style: { justifyContent: 'space-between', margin: 0 } },
         h('span', { class: 'note', style: { margin: 0 } }, `步驟 ${idx + 1} / ${STEPS.length}`),
         h('div', { style: { display: 'flex', gap: '6px' } },
+          h('button', { class: 'btn sm', title: '隨時可停止（Esc）', onclick: close }, '停止教學'),
           idx > 0 && h('button', { class: 'btn sm', onclick: () => { idx--; place(); } }, '上一步'),
           idx < STEPS.length - 1
             ? h('button', { class: 'btn sm pri', onclick: () => { idx++; place(); } }, '下一步 →')
@@ -343,6 +346,6 @@ export function startTour(ctx) {
     if (sel === '#stage') { left = Math.max(16, r.left + 24); top = Math.max(60, r.top + 56); }
     Object.assign(card.style, { left: left + 'px', top: top + 'px' });
   };
-  addEventListener('resize', place);
+  addEventListener('resize', place); addEventListener('keydown', key, true);
   place();
 }

@@ -1970,7 +1970,7 @@ export function negativeTrayTool(ctx) {
 export function boundingBlankTool(ctx) {
   const tops = roots().filter(n => n.type !== 'sketch' && n.visible !== false);
   if (!tops.length) { toast('目前沒有實體可計算外接毛坯'); return; }
-  const ids = selIds().filter(i => tops.some(t => t.id === i));
+  const ids = [...new Set(S.sel.map(s => s.id))].filter(i => tops.some(t => t.id === i));
   const b = ctx.vp.box(ids.length ? ids : tops.map(t => t.id));
   if (b.isEmpty()) return;
   const pad = 2.0;

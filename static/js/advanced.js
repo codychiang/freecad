@@ -5,6 +5,7 @@ import { TYPES } from './schema.js';
 import { withProgress } from './progress.js';
 import { catalog, partDefaults, partSpec } from './library.js';
 import { mates } from './automate.js';
+import { copyJoints } from './joints.js';
 
 const r3 = v => Math.round(v * 1e4) / 1e4;
 const clone = o => JSON.parse(JSON.stringify(o));
@@ -19,7 +20,7 @@ export function copy(ids, tree) {
   const all = new Set(); ids.forEach(i => tree(i, all)); const nodes = S.doc.nodes.filter(n => all.has(n.id)), need = new Set(), P = new Map(S.doc.params.map(p => [p.name, p]));
   const scan = t => { for (const w of String(t).match(WORD) || []) if (P.has(w) && !need.has(w)) { need.add(w); scan(P.get(w).expr); } };
   JSON.stringify(nodes, (k, v) => { if (typeof v === 'string' && !['name', 'id', 'type'].includes(k)) scan(v); return v; });
-  clip = clone({ ids, nodes, params: S.doc.params.filter(p => need.has(p.name)) }); toast(`已複製 ${ids.length} 個物件，可貼到其他專案`, 'ok'); return true;
+  clip = clone({ ids, nodes, joints: (S.doc.joints || []).filter(j => all.has(j.a) && all.has(j.b)), params: S.doc.params.filter(p => need.has(p.name)) }); toast(`已複製 ${ids.length} 個物件，可貼到其他專案`, 'ok'); return true;
 }
 export function paste() {
   if (!clip) { toast('剪貼簿是空的，請先選取物件按 Ctrl+C'); return; }
@@ -27,6 +28,7 @@ export function paste() {
   commit(d => {
     d.params.push(...c.params.filter(p => !have.has(p.name)));
     for (const n of c.nodes) { const top = clip.ids.includes(n.id); n.id = map[n.id]; if (n.glue) n.glue = n.glue + '-' + map[c.nodes[0].id]; n.in = (n.in || []).map(i => map[i]).filter(Boolean); if (n.p?.ref?.node) { if (map[n.p.ref.node]) n.p.ref.node = map[n.p.ref.node]; } for (const r of n.p?.refs || []) if (map[r.node]) r.node = map[r.node]; if (top) n.name = uniqueName(n.name); d.nodes.push(n); }
+    if (c.joints?.length) d.joints = [...(d.joints || []), ...copyJoints(c.joints, map)];
   });
   select(clip.ids.map(i => ({ id: map[i] }))); toast(diff.length ? `已貼上。同名變數沿用目前專案的值：${diff.slice(0, 3).join('、')}` : '已貼上', 'ok');
 }

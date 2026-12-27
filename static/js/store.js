@@ -51,6 +51,8 @@ export function commit(fn, key) {
   S.dirty = true;
   changed();
 }
+/** 延續上一步的修改（例如跟著動的零件），不另外佔一步復原 */
+export function amend(fn) { fn(S.doc); S.dirty = true; changed(); }
 function changed() { S.sel = S.sel.filter(s => node(s.id)); emit('change'); rebuild(); }
 export const canUndo = () => undo.length > 0, canRedo = () => redo.length > 0;
 export function doUndo() { if (!undo.length) return; redo.push(snap()); S.doc = JSON.parse(undo.pop()); lastKey = null; S.dirty = true; changed(); }

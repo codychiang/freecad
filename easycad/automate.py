@@ -138,7 +138,7 @@ class Planner:
         self.doc.setdefault("params", [])
         self.opts, self.off, self.on = opts, set(opts.get("off") or []), set(opts.get("on") or [])
         self.steps, self.problems, self.notes, self.touched, self.pairs = [], [], [], set(), []
-        self.ids = set(ids or [])
+        self.ids, self.links, self.holes = set(ids or []), [], []
         self.driver = opts.get("driver")
         self.eval()
         if self.ids:
@@ -246,9 +246,26 @@ class Planner:
                "drivers": [{"id": i, "name": self.name(i)} for i in dict.fromkeys(g.root for g in getattr(self, "gears", []) if not g.internal)], "check": None,
                "single": any(s["id"] == "mate" for s in self.steps),
                "group": sorted((self.touched | {g.root for g in getattr(self, "gears", [])}) & {n["id"] for n in self.roots()})}
+        out["joints"] = self.joints()
         if self.opts.get("check"):
             out["check"] = self.check()
         return out
+
+    def joints(self):
+        """記住的接合：同一根軸上的零件一起動，底座的孔跟著軸，齒輪之間記住咬合"""
+        from . import joints
+        if not hasattr(self, "speed"):
+            return []
+        at = lambda i: joints.world(self, i)
+        live = {n["id"] for n in self.roots()}
+        if getattr(self, "planet", None):  # 行星組是一個整體
+            hub = self.planet["ring"].root
+            rest = sorted(((self.touched | {g.root for g in self.gears} | set(self.speed)) & live) - {hub})
+            pairs = [("link", hub, i) for i in rest]
+        else:
+            pairs = [q for q in self.links if q[1] in live and q[2] in live] + [("hole", g, c) for g, c in self.holes if c in self.ev.vals]
+            pairs += [("mesh", a.root, b.root) for a, b in self.pairs if a.root != b.root]
+        return [{**joints.link(self, k, a, b, at(a), at(b)), "auto": True} for k, a, b in dict.fromkeys(pairs)]
 
     def pick_driver(self):
         cand = list(dict.fromkeys(g.root for g in self.gears if not g.internal)) or list(dict.fromkeys(g.root for g in self.gears))
@@ -835,7 +852,10 @@ class Planner:
         T = max([8.0] + [2 * q["brg"][3] + 3 for q in plan if q["mode"] == "B" and q["brg"] and use_b])
         tools = []
         for q in plan:
+            k, use = len(self.doc["nodes"]), [*q["use"], q["rod"]]
             self.stack(q, bt, T, use_b, use_s, use_k, tools)
+            made = [n["id"] for n in self.doc["nodes"][k:]] + [i for i in use if i in self.touched] + [g.root for g in q["g"][1:]]
+            self.links += [("link", q["g"][0].root, i) for i in made]
         if use_o:
             self.base(plan, tools, ax, bt, T, P)
         if any(q["mode"] == "B" for q in plan) and use_s:
@@ -1052,6 +1072,7 @@ class Planner:
             self.notes.append("內齒環放進底座的定位圈後要點膠固定，運轉時才不會跟著轉")
         cuts = [self.new("cylinder", "底座孔", {"d": r4(d), "h": r4(w1 - w0), "angle": 360}, self.at(q, w0), ROT[ax]) for q, d, w0, w1 in tools]
         self.new("cut", "底座", {}, ins=[body, *cuts], **keep)
+        self.holes = [(q.root, i) for (q, *_), i in zip(tools, cuts)]
 
     # ---------- 模擬運轉 ----------
     def outline(self, g):
@@ -1267,7 +1288,28 @@ def snap(doc, nid, M, r=3.0, skip=(), only=None):
         if (np.array([*b.max]) < lo).any() or (np.array([*b.min]) > hi).any():
             continue
         rest.append((n["id"], _world(features(v.hash, v.local), assembly.mat(v.loc))))
-    axis, text, who, kind = None, [], None, None
+    from .ai_claude import _loc
+    me, screw = ev.vals[nid], {"螺絲", "螺帽"}
+    cat = lambda i: library.PARTS.get((P.node(i).get("p") or {}).get("part"), {}).get("cat") if P.node(i)["type"] == "part" else None
+
+    def through(T, fit):
+        """放在這裡會不會插進別的零件（沒有孔可以容納）"""
+        a = me.local.moved(_loc(T @ M))
+        b0 = a.bounding_box()
+        for i, _ in rest:
+            v = ev.vals[i]
+            b = v.shape.bounding_box()
+            if min(min([*b0.max][k], [*b.max][k]) - max([*b0.min][k], [*b.min][k]) for k in range(3)) < .02:
+                continue
+            key = (me.hash, v.hash, (np.linalg.inv(T @ M) @ assembly.mat(v.loc)).round(4).tobytes())
+            if (q := _VOL.hit(key)) is None:
+                x = a.intersect(v.shape) or []
+                _VOL.put(key, q := sum(t.volume for t in x) if isinstance(x, (list, tuple)) else x.volume)
+            least = min(me.local.volume, v.local.volume)
+            if q > (max(.5, (.2 if {cat(nid), cat(i)} & screw else .03) * least) if i == fit else .5):  # 真的有孔時，容許螺紋與緊配合的少量重疊
+                return True
+        return False
+    axes = []
     for i, (cs, _) in rest:
         for c in cs:
             for m in mine[0]:
@@ -1280,39 +1322,60 @@ def snap(doc, nid, M, r=3.0, skip=(), only=None):
                     continue
                 hole, rod = (m, c) if c["out"] and not m["out"] else (c, m)
                 fit = m["out"] != c["out"] and -.02 <= hole["r"] - rod["r"] <= .8
-                cost = gap if fit else gap * 3 + r * .5
-                if best is None or cost < best[0]:
-                    best, axis, who, kind = (cost,), c["d"], i, "coax"
-                    T[:3, 3] = w
-                    text = [f"{'套入' if fit else '對齊'}「{P.name(i)}」的{'軸孔' if fit and not c['out'] else '軸心'}"]
-    # 平面貼平：同軸時只沿軸向
-    face = None
-    for flush in ((1, -1) if axis is not None else (1,)):  # 先找面對面貼合；同軸時沒有才把端面切齊
-        if face:
-            break
-        for i, (_, fs) in rest:
-            for f in fs:
-                if axis is not None and abs(abs(f["n"] @ axis) - 1) > 1e-3:
-                    continue
-                k = int(np.argmax(np.abs(f["n"])))
-                for m in mine[1]:
-                    if f["n"] @ m["n"] * flush > -.9998:
+                axes.append((gap if fit else gap * 3 + r * .5, len(axes), c["d"], w, i, fit, not c["out"]))
+
+    def planes(T0, axis):
+        """可以貼平的面，依距離排序；同軸時只沿軸向，先找面對面貼合，再找端面切齊"""
+        out = []
+        for flush in ((1, -1) if axis is not None else (1,)):
+            for i, (_, fs) in rest:
+                for f in fs:
+                    if axis is not None and abs(abs(f["n"] @ axis) - 1) > 1e-3:
                         continue
-                    s = float((f["c"] - m["c"] - T[:3, 3]) @ f["n"])
-                    over = np.delete(np.minimum(f["hi"], m["hi"] + T[:3, 3]) - np.maximum(f["lo"], m["lo"] + T[:3, 3]), k)
-                    if abs(s) < r and ((over > .2).all() or flush < 0) and (face is None or abs(s) < face[0] - 1e-6):
-                        face = (abs(s), f["n"] * s, i, f, m, k, flush)
-    if face:
-        T[:3, 3] += face[1]
-        text.append(f"貼平「{P.name(face[2])}」" if face[6] > 0 else f"與「{P.name(face[2])}」端面切齊")
-        who, kind = who or face[2], kind or "face"
-        if axis is None:  # 接近置中時順便置中
-            f, m, k = face[3:6]
-            for j in range(3):
-                e = (f["lo"][j] + f["hi"][j] - m["lo"][j] - m["hi"][j]) / 2 - T[j, 3]
-                if j != k and abs(abs(f["n"][k]) - 1) < 1e-6 and abs(e) < r * .6:
-                    T[j, 3] += e
-                    text.append(f"{'XYZ'[j]} 向置中")
-    if not text:
-        return {"m": None, "warn": warn}
-    return {"m": (T @ M).T.ravel().tolist(), "text": "，".join(text), "with": who, "kind": kind, "warn": warn}
+                    k = int(np.argmax(np.abs(f["n"])))
+                    for m in mine[1]:
+                        if f["n"] @ m["n"] * flush > -.9998:
+                            continue
+                        s = float((f["c"] - m["c"] - T0[:3, 3]) @ f["n"])
+                        over = np.delete(np.minimum(f["hi"], m["hi"] + T0[:3, 3]) - np.maximum(f["lo"], m["lo"] + T0[:3, 3]), k)
+                        if abs(s) < r and ((over > .2).all() or flush < 0):
+                            out.append((flush < 0, round(abs(s), 3), len(out), f["n"] * s, i, f, m, k))
+        seen, few = set(), []
+        for q in sorted(out, key=lambda q: q[:3]):  # 位移相同的只試一次
+            if (key := tuple(q[3].round(2))) not in seen:
+                seen.add(key)
+                few.append(q)
+        return few[:6]
+    seen, tries = set(), []
+    for q in sorted(axes, key=lambda q: q[:2]):
+        if (key := tuple(q[3].round(2))) not in seen and len(tries) < 3:
+            seen.add(key)
+            tries.append(q)
+    for q in [*tries, None]:
+        T0, axis, text, who, kind, host = np.eye(4), None, [], None, None, None
+        if q:
+            _, _, axis, w, who, fit, hole = q
+            T0[:3, 3], kind, host = w, "coax", who if fit else None
+            text = [f"{'套入' if fit else '對齊'}「{P.name(who)}」的{'軸孔' if fit and hole else '軸心'}"]
+        for face in [*planes(T0, axis), None]:
+            if not face and not q:
+                break
+            T, say, w2 = T0.copy(), list(text), who
+            if face:
+                flush, _, _, v, i, f, m, k = face
+                T[:3, 3] += v
+                say.append(f"與「{P.name(i)}」端面切齊" if flush else f"貼平「{P.name(i)}」")
+                w2 = who or i
+                if axis is None:  # 接近置中時順便置中
+                    C = T.copy()
+                    more = []
+                    for j in range(3):
+                        e = (f["lo"][j] + f["hi"][j] - m["lo"][j] - m["hi"][j]) / 2 - T[j, 3]
+                        if j != k and abs(abs(f["n"][k]) - 1) < 1e-6 and abs(e) < r * .6:
+                            C[j, 3] += e
+                            more.append(f"{'XYZ'[j]} 向置中")
+                    if more and not through(C, host):
+                        return {"m": (C @ M).T.ravel().tolist(), "text": "，".join(say + more), "with": w2, "kind": "face", "warn": warn}
+            if not through(T, host):
+                return {"m": (T @ M).T.ravel().tolist(), "text": "，".join(say), "with": w2, "kind": kind or "face", "warn": warn}
+    return {"m": None, "warn": warn}

@@ -14,6 +14,11 @@
 | POST | `/api/automate` | `automate_plan` | `body: dict` | 自動組裝建議：只計算，不存檔。 |
 | POST | `/api/automate/stop` | `automate_stop` |  |  |
 | POST | `/api/snap` | `automate_snap` | `body: dict` | 拖曳中的物件附近可吸附的位置。 |
+| POST | `/api/joints/check` | `joints_check` | `body: dict` | 接合狀況；內部逐對取鎖，不會卡住編輯。 |
+| POST | `/api/joints/stop` | `joints_stop` |  |  |
+| POST | `/api/joints/fix` | `joints_fix` | `body: dict` |  |
+| POST | `/api/joints/mate` | `joints_mate` | `body: dict` |  |
+| POST | `/api/joints/solve` | `joints_solve` | `body: dict` |  |
 | POST | `/api/print` | `print_layout` | `body: dict` | 列印排版：各零件在列印床上的位置與外購清單。 |
 | GET | `/api/progress` | `progress` |  | 目前計算到哪一步；不取鎖，計算中也能回應。 |
 | GET | `/api/mesh/{h}` | `mesh` | `h: str` |  |

@@ -1,5 +1,5 @@
 """核心測試：python tests/test_core.py [名稱片段]"""
-import os, json, math, sys, time, traceback, zipfile, tempfile
+import copy, os, json, math, sys, time, traceback, zipfile, tempfile
 from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -432,6 +432,105 @@ def test_snap():
     assert "模數" in automate.snap(d, "c", M(40, 0, 0), 3)["warn"]
     r = automate.snap(d, "s", M(1.2, .8, .5), 3); assert r["kind"] == "coax" and np.abs(P(r)).max() < 1e-6, r
     r = automate.snap(d, "y", M(1, 201, 11), 3); assert np.allclose(P(r), [0, 200, 10], atol=1e-6) and "貼平" in r["text"], r
+
+
+
+# ---------- 接合 ----------
+def box(i, l, w, h, pos=(0, 0, 0)): return N(i, "box", {"l": l, "w": w, "h": h}, pos=list(pos))
+def shaft(d, L, pos=(0, 0, 0)): return N("S", "part", {"part": "shaft", "d": d, "L": L}, pos=list(pos))
+def holed(d, h=10): return [box("b", 40, 40, h), N("c", "cylinder", {"d": d, "h": h * 2}, pos=[0, 0, -h / 2]), N("板", "cut", ins=["b", "c"])]
+
+
+def jrun(ns, **k):
+    from easycad import joints
+    d = {"nodes": ns, "params": [], **k}; return d, joints.check(d, (256, 256))
+
+
+def jput(d, r):
+    """把後端回傳的節點、移動與增量套回文件"""
+    from easycad import automate, joints
+    d = copy.deepcopy(d); d["nodes"] = r.get("nodes") or d["nodes"]; p = joints.Planner(d, None, {})
+    for m in r.get("moves", []): p.apply(m["id"], np.array(m["m"]).reshape(4, 4).T)
+    for e in r.get("edits", []):
+        n = p.raw_node(e["id"]); n["pos"] = [automate.add_to(a, b) for a, b in zip(n["pos"], e.get("pos", (0, 0, 0)))]
+        for k, v in e.get("p", {}).items(): n["p"][k] += v
+        if "ratio" in e: n["motion"]["ratio"] = e["ratio"]
+    d["nodes"] = p.doc["nodes"]; d["joints"] = r.get("joints", d.get("joints", [])); return d
+
+
+def jpos(d, i): return next(n["pos"] for n in d["nodes"] if n["id"] == i)
+def jbad(r): return [(q["st"], q["text"]) for q in r["items"] if q["st"] != "ok"]
+
+
+def test_joints_check():
+    """標記：貼平、差一點、穿入、孤立、軸孔、凸出、超出列印床、螺絲不誤標"""
+    A = box("A", 20, 20, 10)
+    for ns, st, kind in [([A, box("B", 10, 10, 5, (0, 0, 10))], "ok", "face"), ([A, box("B", 10, 10, 5, (0, 0, 11.2))], "near", "gap"), ([A, box("B", 10, 10, 5, (0, 0, 8))], "hit", "clash"),
+                         (holed(8.2) + [shaft(8, 10)], "ok", "coax"), (holed(7.7) + [shaft(8, 10)], "hit", "bore"), (holed(8.2, 20) + [shaft(8, 20, (0, 0, 17))], "near", "depth"), (holed(8.2) + [shaft(8, 60)], "near", "poke"), ([box("A", 400, 20, 10)], "over", "bed")]:
+        r = jrun(ns)[1]; assert r["done"] and (st, kind) in [(q["st"], q["kind"]) for q in r["items"]], (kind, r["items"])
+    r = jrun([A, box("B", 10, 10, 5, (0, 0, 50))])[1]; assert not r["items"] and len(r["loose"]) == 2
+    r = jrun([N("s", "part", {"part": "shcs", "size": "M5", "L": 20}), N("n", "part", {"part": "nut", "size": "M5"}, pos=[0, 0, -15])])[1]; assert not [q for q in r["items"] if q["st"] == "hit"], r["items"]
+
+
+def test_joints_fix():
+    """每種修正後重新檢查，問題消失且沒有新的重疊"""
+    from easycad import joints
+    A = box("A", 20, 20, 10)
+    for ns, how in [([A, box("B", 10, 10, 5, (0, 0, 11.2))], "flush"), ([A, box("B", 10, 10, 5, (0, 0, 8))], "away"), (holed(7.7) + [shaft(8, 10)], "bore"), (holed(8.2, 20) + [shaft(8, 20, (0, 0, 17))], "seat"), (holed(8.2) + [shaft(8, 60)], "trim"), ([box("A", 400, 20, 10)], "bed"),
+                    ([gear("A", (0, 0, 0), 16), gear("B", (48, 0, 0), 32, rot=[0, 0, .3])], "mesh"), ([gear("A", (0, 0, 0), 20), shaft(9, 20, (0, 0, -5))], "bore")]:
+        d, r = jrun(ns); q = next(q for q in r["items"] if how in [f["how"] for f in q["fixes"]])
+        e = jput(d, joints.fix(d, q, how, (256, 256))); r = joints.check(e, (256, 256)); assert r["done"] and not r["errors"] and not jbad(r), (how, jbad(r))
+
+
+def pick(d, i, want):
+    from easycad import joints
+    s = joints.Planner(d, None, {}).ev.parts(i)[0][1]
+    return {"id": i, "k": 0, "kind": "face", "i": next(k for k, f in enumerate(s.faces()) if want(f))}
+def side(z): return lambda f: f.geom_type.name == "PLANE" and near(f.normal_at().Z, z)
+def tube(f): return f.geom_type.name == "CYLINDER"
+
+
+def jmate(d, a, b, **o):
+    from easycad import joints
+    r = joints.mate(d, a, b, o); e = jput(d, {"moves": [{"id": a["id"], "m": r["m"]}]}); e["joints"] = [r["joint"]]; return e
+
+
+def test_joints_mate():
+    """點選接合：貼平、間距、點哪貼哪、孔軸；之後移動或改尺寸會跟著"""
+    from easycad import joints
+    d = {"params": [], "nodes": [box("A", 60, 60, 10), box("B", 10, 10, 5, (90, 30, 40))]}; lo, hi = pick(d, "B", side(-1)), pick(d, "A", side(1))
+    assert np.allclose(jpos(jmate(d, lo, hi, gap=2), "B"), [0, 0, 12], atol=1e-6)
+    assert np.allclose(jpos(jmate(d, lo, {**hi, "at": [22, -20, 10]}), "B"), [22, -20, 10], atol=1e-6)
+    e = jmate(d, pick(d, "B", side(1)), hi, flip=True); assert np.allclose(jpos(e, "B"), [0, 0, 10], atol=1e-6)  # 翻面不可陷進對方
+    e = jmate(d, lo, hi); f = copy.deepcopy(e); f["nodes"][0]["pos"] = [5, 0, 3]; g = jput(f, joints.solve(f, ["A"])); assert np.allclose(jpos(g, "B"), [5, 0, 13], atol=1e-6)
+    f = copy.deepcopy(e); f["nodes"][0]["p"]["h"] = 25; g = jput(f, joints.solve(f, ["A"])); assert np.allclose(jpos(g, "B"), [0, 0, 25], atol=1e-6) and not joints.solve(g, ["A"])["moves"]
+    d = {"params": [], "nodes": holed(8.2, 20) + [{**shaft(8, 20, (70, 10, 5)), "rot": [0, 90, 0]}]}; e = jmate(d, pick(d, "S", tube), pick(d, "板", tube))
+    assert near(jpos(e, "S")[0], 0) and not jbad(joints.check(e, (256, 256)))
+    e["nodes"][2]["pos"] = [0, 30, 0]; assert near(jpos(jput(e, joints.solve(e, ["板"])), "S")[1], 30)
+
+
+def test_joints_solve():
+    """自動組裝後移動齒輪：軸件、底座孔與底板跟著；矛盾的接合要回報"""
+    from easycad import automate, joints
+    r = automate.plan({"params": [], "nodes": [gear("A", (0, 0, 0), 16), gear("B", (50, 13, 0), 32)]}); d = {**r["doc"], "joints": r["joints"]}
+    b = next(n for n in d["nodes"] if n["id"] == "B"); b["pos"] = [b["pos"][0] + 30, b["pos"][1] + 5, b["pos"][2]]
+    q = joints.solve(d, ["B"]); assert q["moves"] and q["edits"] and not q["conflicts"]
+    g = jput(d, q); r = joints.check(g, (256, 256)); assert not jbad(r), jbad(r)
+    q = joints.solve(g, ["B"]); assert not q["moves"] and not q["edits"]
+    d = {"params": [], "nodes": [box("A", 20, 20, 10), box("B", 10, 10, 5, (0, 0, 10)), box("C", 10, 10, 5, (0, 0, 15))]}; p = joints.Planner(d, None, {}); w = lambda i: joints.world(p, i)
+    d["joints"] = [{**joints.link(p, "link", a, b, w(a), w(b)), "id": a + b} for a, b in ("AB", "BC", "AC")]; d["nodes"][0]["pos"] = [3, 0, 0]
+    q = joints.solve(d, ["A"]); assert not q["conflicts"] and len(q["moves"]) == 2
+    d["joints"][2]["off"][0][0] += 4; assert joints.solve(d, ["A"])["conflicts"]
+
+
+def test_snap_solid():
+    """吸附不可插進沒有孔的零件"""
+    from easycad import automate, joints
+    d = {"params": [], "nodes": [N("h", "part", {"part": "shcs"}), N("e", "part", {"part": "eyebolt"}, pos=[60, 0, 40])]}
+    for z in (2, 8, 16, 20):
+        m = automate.snap(d, "e", automate.loc_mat((1, 1, z), (0, 0, 0)), 4)["m"]
+        if m: d2 = copy.deepcopy(d); d2["nodes"][1]["pos"] = m[12:15]; assert not [q for q in joints.check(d2, (256, 256))["items"] if q["st"] == "hit"], z
+        assert m or z < 16, z
 
 
 bad = 0

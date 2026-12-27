@@ -113,10 +113,11 @@ def flow_files(u):
     u.tool("剖面"); pg.wait_for_timeout(300); u.shot("section"); u.tool("剖面"); pg.click("button[aria-label='切換明暗主題']"); pg.wait_for_timeout(300); u.shot("light"); pg.click("button[aria-label='線框']"); pg.wait_for_timeout(200); u.shot("wire")
 
 def flow_gizmo(u):
-    """拖移操控軸"""
-    pg = u.pg; u.tool("方塊"); settle(pg); u.fit(); pg.evaluate("document.activeElement.blur()"); pg.keyboard.press("g"); settle(pg); u.shot("gizmo"); r = pg.evaluate("(()=>{const V=EasyCAD.vp.proxy.position.constructor,r=document.querySelector('#view canvas').getBoundingClientRect(),f=p=>{const v=new V(...p).project(EasyCAD.vp.cam);return [r.left+(v.x+1)/2*r.width,r.top+(1-v.y)/2*r.height]};const L=EasyCAD.vp.pxSize()*90;return [f([0,0,L]),f([0,0,L*2])]})()")
+    """拖移操控軸、G 直接拖拉"""
+    pg = u.pg; u.tool("方塊"); settle(pg); u.fit(); pg.evaluate("document.activeElement.blur()"); pg.click("#viewbar button[aria-label='移動（G）']"); settle(pg); u.shot("gizmo"); r = pg.evaluate("(()=>{const V=EasyCAD.vp.proxy.position.constructor,r=document.querySelector('#view canvas').getBoundingClientRect(),f=p=>{const v=new V(...p).project(EasyCAD.vp.cam);return [r.left+(v.x+1)/2*r.width,r.top+(1-v.y)/2*r.height]};const L=EasyCAD.vp.pxSize()*90;return [f([0,0,L]),f([0,0,L*2])]})()")
     a, b = r; pg.mouse.move(*a); pg.wait_for_timeout(100); pg.mouse.down(); pg.mouse.move((a[0] + b[0]) / 2, (a[1] + b[1]) / 2, steps=4); pg.mouse.move(*b, steps=4); pg.mouse.up(); settle(pg); p = pg.evaluate("EasyCAD.S.doc.nodes[0].pos"); assert p[2] > 5 and p[0] == 0 and p[1] == 0, p
-    pg.click("button[title='右視圖']"); pg.wait_for_timeout(500); d = pg.evaluate("EasyCAD.vp.cam.position.toArray()"); assert d[0] > 50 and abs(d[1]) < 1, d; pg.click("button[aria-label='透視／正交']"); pg.wait_for_timeout(300); u.shot("ortho")
+    pg.evaluate("document.activeElement.blur()"); pg.mouse.move(700, 400); pg.keyboard.press("g"); pg.keyboard.press("x"); pg.keyboard.type("12.5"); pg.keyboard.press("Enter"); settle(pg); q = pg.evaluate("EasyCAD.S.doc.nodes[0].pos"); assert near(q[0], 12.5) and q[1:] == p[1:], q
+    pg.click("button[title^='右視圖']"); pg.wait_for_timeout(500); d = pg.evaluate("EasyCAD.vp.cam.position.toArray()"); assert d[0] > 50 and abs(d[1]) < 1, d; pg.click("button[aria-label='透視／正交']"); pg.wait_for_timeout(300); u.shot("ortho")
 
 
 def flow_motion(u):
@@ -204,7 +205,7 @@ def flow_p3c(u):
 
 
 def flow_advanced(u):
-    """指令搜尋、剪貼、對齊、批次尺寸、停用特徵、拖曳調值、方案、干涉、版本紀錄"""
+    """指令搜尋、剪貼、對齊、批次尺寸、停用特徵、拖曳調值、方案、檢查、版本紀錄"""
     pg = u.pg; J = pg.evaluate; ids = lambda q: J("q=>EasyCAD.select(EasyCAD.S.doc.nodes.filter(n=>n.type===q).map(n=>({id:n.id})))", q); blur = lambda: J("document.activeElement.blur()")
     for _ in range(3): u.tool("方塊"); settle(pg); pg.keyboard.press("Escape")
     ids("box"); settle(pg); f = pg.locator("#props .sec:text-is('共同尺寸') ~ .fld input").first; f.fill("+=5"); f.press("Enter"); assert near(u.vol(), 3 * 45 * 30 * 20), u.vol()
@@ -212,7 +213,7 @@ def flow_advanced(u):
     pg.locator("#props .al button:has-text('等距')").nth(1).click(); settle(pg); y = sorted(J("EasyCAD.S.doc.nodes.map(n=>n.pos[1])")); assert near(y[1], 4), y
     pg.locator("#props .al").nth(1).locator("button:has-text('中心')").click(); settle(pg); y = J("EasyCAD.S.doc.nodes.map(n=>n.pos[1])"); assert max(y) - min(y) < 1e-6, y
     blur(); pg.keyboard.press("Control+c"); pg.keyboard.press("Control+v"); settle(pg); assert J("EasyCAD.S.doc.nodes.length") == 6 and J("new Set(EasyCAD.S.doc.nodes.map(n=>n.id)).size") == 6
-    u.tool("干涉"); pg.wait_for_selector(".modal"); assert "7 組零件互相重疊" in pg.inner_text(".modal"), pg.inner_text(".modal"); u.shot("clash"); pg.keyboard.press("Escape")
+    u.tool("檢查"); pg.wait_for_function("EasyCAD.checks.res&&!EasyCAD.checks.busy&&document.querySelectorAll('#check-box .ck.hit').length===7"); u.shot("clash"); u.tool("檢查"); assert not pg.is_visible("#check-box")
     J("EasyCAD.load({name:'甲',params:[{name:'寬',expr:40}],nodes:[{id:'a',type:'box',name:'板',p:{l:'寬',w:30,h:20},in:[],pos:[0,0,0],rot:[0,0,0]}]})"); settle(pg); J("EasyCAD.select([{id:'a'}])"); settle(pg); u.fit(); u.world(20, -15, 10); u.tool("圓角"); settle(pg); v = u.vol(); assert v < 24000
     pg.uncheck("#props label.chk:has-text('啟用此特徵') input"); assert near(u.vol(), 24000), u.vol(); pg.check("#props label.chk:has-text('啟用此特徵') input"); assert near(u.vol(), v)
     b = pg.locator("#props .fld:has(label:text-is('半徑')) label").bounding_box(); x, y = b["x"] + 6, b["y"] + 6; pg.mouse.move(x, y); pg.mouse.down(); pg.mouse.move(x + 10, y, steps=3); pg.mouse.up(); assert u.vol() < v

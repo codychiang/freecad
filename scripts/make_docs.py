@@ -12,7 +12,7 @@ from restore_from_md import files  # noqa: E402
 MD = ROOT / "md"
 GROUPS = {
     "01-安裝與設定": ["*.bat", "*.ps1", "requirements*.txt", "README.md", ".gitignore", ".gitattributes", "*.code-workspace"],
-    "02-後端核心": ["easycad/__*.py", "easycad/paths.py", "easycad/expr.py", "easycad/engine.py", "easycad/sketch.py", "easycad/motion.py", "easycad/automate.py", "easycad/server.py"],
+    "02-後端核心": ["easycad/__*.py", "easycad/paths.py", "easycad/expr.py", "easycad/engine.py", "easycad/sketch.py", "easycad/motion.py", "easycad/automate.py", "easycad/joints.py", "easycad/server.py"],
     "03-零件庫": ["easycad/library.py"],
     "04-網格與輸出": ["easycad/meshio.py", "easycad/exporter.py", "easycad/assembly.py", "easycad/bambu.py", "easycad/colormix.py", "easycad/blender_worker.py", "easycad/ai.py", "easycad/ai_agy.py", "easycad/ai_claude.py"],
     "05-前端": ["static/*.*", "static/css/*.css", "static/js/*.js", "static/icons/*.svg"],
@@ -95,7 +95,7 @@ def readme():
 |---|---|
 | [設計手冊](設計手冊.md) | 架構、資料格式、演算法、介面、測試、打包 |
 | [P3C 輸出與混色](<P3C 輸出與混色.md>) | Bambu Studio 專案格式、耗材順序、混色配方 |
-| [精靈與方便工具指南](精靈與方便工具指南.md) | 26 大互動精靈、18 種一鍵方便工具、206 種標準件與全功能引導總覽 |
+| [精靈與方便工具指南](精靈與方便工具指南.md) | 32 大互動精靈、22 種一鍵方便工具、240 種標準件、BOM 清單與全功能引導總覽 |
 | [一體列印挖土機教學](一體列印挖土機教學.md) | 多頭一體原位列印可動挖土機完整建模教學 |
 | [開發紀錄](開發紀錄.md) | 需求與決定、不可改動的事、踩過的坑、限制 |
 | [參考：API 與特徵](參考-API與特徵.md) | 每支 API、每種特徵的欄位 |
