@@ -35,10 +35,18 @@ export function paste() {
 }
 
 // ---------- 對齊與分佈 ----------
+/** 由 app.js 接上：對齊後會重疊的零件要往哪裡移開 */
+export const hooks = { arrange: sets => sets.map(() => null) };
 export function alignPanel(ids, vp) {
   ids = ids.filter(i => node(i)?.type !== 'sketch' && !consumed().has(i)); if (!ids.length) return [];
   const span = (i, a) => { const b = vp.box([i]); return b.isEmpty() ? null : [b.min[a], b.max[a]]; };
-  const go = (f, note) => { const mv = f(); if (!mv?.length) return; const own = new Set(mv.map(q => q[0])), all = mv.flatMap(([i, a, d]) => [[i, a, d], ...mates(i).filter(j => !own.has(j)).map(j => [j, a, d])]).filter((q, k, l) => l.findIndex(p => p[0] === q[0] && p[1] === q[1]) === k); commit(() => { for (const [i, a, d] of all) { const n = node(i), k = 'xyz'.indexOf(a); n.pos ||= [0, 0, 0]; n.pos[k] = shift(n.pos[k], d); if (n.motion && n.motion.kind !== 'slide') n.motion['c' + a] = shift(n.motion['c' + a] ?? 0, d); } }); toast(note, 'ok'); };
+  const go = (f, note) => {
+    const mv = f(); if (!mv?.length) return; const own = new Set(mv.map(q => q[0])), seen = new Set(), sets = mv.map(([i, a, d]) => [[i, ...mates(i).filter(j => !own.has(j))].filter(j => !seen.has(j) && seen.add(j)), a, d]);
+    const off = hooks.arrange(sets.map(([l, a, d]) => [l, a, d]), 'xyz'.indexOf(mv[0][1])), aside = sets.flatMap(([l], k) => off[k] ? l.map(i => [i, 'xyz'[off[k][0]], off[k][1]]) : []);
+    const put = list => commit(() => { for (const [i, a, d] of list) { const n = node(i); if (!n) continue; const k = 'xyz'.indexOf(a); n.pos ||= [0, 0, 0]; n.pos[k] = shift(n.pos[k], d); if (n.motion && n.motion.kind !== 'slide') n.motion['c' + a] = shift(n.motion['c' + a] ?? 0, d); } });
+    put([...sets.flatMap(([l, a, d]) => l.map(i => [i, a, d])), ...aside]); const doc = S.doc;
+    document.querySelector('.toast.aside')?.remove(); if (aside.length) toast(`${note}，並往旁邊移開，避免重疊`, 'ok aside', { label: '仍要重疊', run: () => { if (S.doc === doc) put(aside.map(([i, a, d]) => [i, a, -d])); } }); else toast(note, 'ok');
+  };
   const at = ([lo, hi], t) => lo + (hi - lo) * t, btn = (l, title, fn) => h('button', { class: 'btn sm', title, onclick: fn }, l);
   const row = a => h('div', { class: 'al' }, h('b', {}, a.toUpperCase()), ...[['最小', 0], ['中心', 0.5], ['最大', 1]].map(([l, t]) => btn(l, `${a.toUpperCase()} 向${l}對齊`, () => go(() => { const s = ids.map(i => [i, span(i, a)]).filter(q => q[1]), to = ids.length > 1 ? at(s[0][1], t) : 0; return s.slice(ids.length > 1 ? 1 : 0).map(([i, q]) => [i, a, to - at(q, t)]); }, ids.length > 1 ? `已對齊到「${node(ids[0]).name}」` : '已對齊到原點'))),
     ids.length > 2 && btn('等距', `${a.toUpperCase()} 向等距分佈`, () => go(() => { const s = ids.map(i => [i, span(i, a)]).filter(q => q[1]).sort((p, q) => at(p[1], 0.5) - at(q[1], 0.5)), c0 = at(s[0][1], 0.5), c1 = at(s.at(-1)[1], 0.5); return s.map(([i, q], k) => [i, a, c0 + (c1 - c0) * k / (s.length - 1) - at(q, 0.5)]); }, '已等距分佈')));

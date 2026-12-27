@@ -116,6 +116,21 @@ export class Adjust {
     const D = new T.Matrix4().makeTranslation(v), b = q.b;
     return this.st.own.some(({ x, b: a }) => !['x', 'y', 'z'].some(k => Math.min(a.max[k] + v[k], b.max[k]) - Math.max(a.min[k] + v[k], b.min[k]) < 0.05) && clash(x.d.g, q.x.d.g, q.x.m.clone().invert().multiply(D).multiply(x.m)));
   }
+  /** 對齊等一次移到定位的操作：moves 為 [[id...], 平移] 清單，axis 為要保持對齊的軸。
+   *  會疊到別的零件時，往另一個水平方向移開到剛好貼著；回傳每組另外要移的 [軸, 距離] 或 null */
+  arrange(moves, axis) {
+    if (!this.apart || this.st) return moves.map(() => null); const wait = new Set(moves.flatMap(m => m[0])), put = new Map(), out = moves.map(() => null);
+    for (const [ids, d, n] of moves.map(([a, b], i) => [a, b, i]).sort((p, q) => (p[1].lengthSq() > 1e-10) - (q[1].lengthSq() > 1e-10))) { // 沒有要動的先定位
+      const s = this.body(ids, {}), v = d.clone(), stuck = new Set([...s.free].map(q => q.x)); ids.forEach(i => wait.delete(i)); s.free = new Set();
+      s.others = s.others.filter(q => !wait.has(q.x.id) && !stuck.has(q.x)).map(q => { const w = put.get(q.x.id); return w ? { x: { ...q.x, m: new T.Matrix4().makeTranslation(w).multiply(q.x.m) }, b: q.b.clone().translate(w) } : q; });
+      if (this.bump(v)) {
+        let best = null; for (const k of [0, 1].filter(k => k !== axis)) for (const g of [1, -1]) { const w = v.clone(); let q, c = 0; while ((q = this.bump(w)) && c++ < 200) w.setComponent(k, g > 0 ? q.b.max.getComponent(k) - s.b0.min.getComponent(k) : q.b.min.getComponent(k) - s.b0.max.getComponent(k)); const e = w.getComponent(k) - v.getComponent(k); if (!q && (!best || Math.abs(e) < Math.abs(best[1]) - 1e-6)) best = [k, r4(e)]; }
+        if (best) { v.setComponent(best[0], v.getComponent(best[0]) + best[1]); out[n] = best; }
+      }
+      ids.forEach(i => put.set(i, v)); this.st = null;
+    }
+    return out;
+  }
   /** 不穿進其他零件的平移：從上一個可行位置朝 v 走到碰到為止，再沿著表面滑 */
   clear(v, mask, but) {
     const s = this.st; s.block = null; if (!this.apart) { s.good.copy(v); return v; }
