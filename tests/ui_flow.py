@@ -367,6 +367,19 @@ def flow_solid(u):
         settle(pg); assert near(live(i)[2], z, .02), (i, live(i))
 
 
+def flow_tips(u):
+    """通知與「下一步」建議放在畫面上方中間，排在選取卡片下面，互不蓋住；操作進行中讓到右下角"""
+    pg = u.pg; J = pg.evaluate
+    R = "q=>{const e=[...document.querySelectorAll(q)].filter(x=>x.getBoundingClientRect().width)[0];if(!e)return null;const r=e.getBoundingClientRect(),s=document.querySelector('#stage').getBoundingClientRect();return {t:r.top-s.top,b:r.bottom-s.top,x:(r.left+r.right)/2-(s.left+s.right)/2}}"
+    say = lambda t: J("t=>import('/js/ui.js').then(m=>m.toast(t,'ok'))", t); clear = lambda: pg.wait_for_function("!document.querySelector('.toast')")
+    J("d=>EasyCAD.load(d)", THREE); settle(pg); clear(); pg.wait_for_timeout(200); say("測試通知"); pg.wait_for_timeout(300); c = J(R, ".coach"); t = J(R, "#toasts"); u.shot("tips"); assert t["b"] < 170 and abs(t["x"] - 70) < 3 and (not c or c["t"] < 20 and t["t"] >= c["b"]), (c, t)
+    clear(); J("EasyCAD.select([{id:'b'}])"); settle(pg); say("第一則"); say("第二則"); pg.wait_for_timeout(500); s, c, t = J(R, "#sel-chip"), J(R, ".coach"), J(R, "#toasts"); u.shot("tips-sel"); assert s["t"] < 20 and (not c or c["t"] >= s["b"] and t["t"] >= c["b"]) and t["t"] >= s["b"] and t["b"] < 300, (s, c, t)
+    clear(); J("document.activeElement.blur()"); pg.keyboard.press("j"); say("操作中"); pg.wait_for_timeout(500); s, t = J(R, "#hint"), J(R, "#toasts"); assert s["t"] < 20 and t["t"] > 500 and not J(R, ".coach"), (s, t); u.shot("tips-hint"); pg.keyboard.press("Escape")  # 操作中讓開中間的零件
+    clear(); J("EasyCAD.select([])"); settle(pg); say("這則通知蓋在零件上時，點擊要穿過去選到零件"); pg.wait_for_timeout(300)  # 通知不攔截點擊，按鈕除外
+    b = pg.locator(".toast").bounding_box(); assert J("p=>document.elementFromPoint(...p).tagName", [b["x"] + 20, b["y"] + b["height"] / 2]) == "CANVAS"; clear()
+    J("import('/js/ui.js').then(m=>m.toast('x','ok',{label:'試按',run:()=>{window.hit=1}}))"); pg.click(".toast button:text-is('試按')"); assert J("window.hit") == 1
+
+
 def flow_place(u):
     """新零件不和現有零件疊在一起；可改放原位、一次復原、精靈整組移開"""
     pg = u.pg; J = pg.evaluate; S = """(()=>{const V=EasyCAD.vp,r=EasyCAD.S.doc.nodes,u=new Set(r.flatMap(n=>n.in||[])),b=r.filter(n=>!u.has(n.id)&&n.type!=='sketch').map(n=>V.box([n.id]));let k=0;b.forEach((p,i)=>b.slice(0,i).forEach(q=>{if(p.min.x<q.max.x-.05&&p.max.x>q.min.x+.05&&p.min.y<q.max.y-.05&&p.max.y>q.min.y+.05)k++}));return [b.length,k]})()"""

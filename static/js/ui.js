@@ -16,21 +16,23 @@ export function h(tag, attrs = {}, ...kids) {
 export const ic = n => { const s = h('span', { html: icon(n), style: { display: 'contents' } }); return s; };
 export const ibtn = (name, title, onclick, cls = 'ib') => h('button', { class: cls, title, 'aria-label': title, onclick }, ic(name));
 
-/** 通知放在不蓋住任何按鈕、欄位與說明卡片的空位；目前位置沒有擋到就不動 */
+/** 通知優先放在畫面上方中間；操作進行中（選面、拖曳）會點到中間的零件，改放右下角。往下找不蓋住任何按鈕、欄位與說明卡片的空位；目前位置沒有擋到就不動 */
 let toastT = 0;
 function clearToast() {
   const box = $('#toasts'), dlg = [...document.querySelectorAll('.modal .dlg')].at(-1), st = $('#stage').getBoundingClientRect(), r = box.getBoundingClientRect(); if (!r.width) return;
   const F = 'button,input,select,textarea,a[href],[role=button],[role=tab]', all = [...(dlg ? [dlg] : document.querySelectorAll(F + ',#cube-wrap,#viewbar,#motion-box,#hint,#sel-chip,.coach,.d3-pill,.aijobs,.menu'))].filter(e => !box.contains(e)).map(e => e.getBoundingClientRect()).filter(q => q.width && q.height);
   const over = (x, y) => { let s = 0; for (const q of all) { const w = Math.min(x + r.width + 6, q.right) - Math.max(x - 6, q.left), h = Math.min(y + r.height + 6, q.bottom) - Math.max(y - 6, q.top); if (w > 0 && h > 0) s += w * h; } return s; };
-  if (box.style.left && r.left >= 4 && r.bottom <= innerHeight - 4 && !over(r.left, r.top)) return;
-  const a = dlg ? { left: 0, right: innerWidth, top: 0, bottom: innerHeight } : st, R = a.right - r.width - 14, L = a.left + 14, xs = [R, (L + R) / 2, L].map(x => Math.max(4, x)); let best = null;
-  for (let y = a.bottom - r.height - 12; y >= a.top + 8 && best?.[0] !== 0; y -= 10) for (const x of xs) { const s = over(x, y); if (!best || s < best[0]) best = [s, x, y]; if (!s) break; }
+  const busy = !dlg && !!$('#hint')?.childElementCount, same = box.dataset.busy === String(busy); box.dataset.busy = busy;
+  if (same && box.style.left && r.left >= 4 && r.bottom <= innerHeight - 4 && !over(r.left, r.top)) return;
+  const a = dlg ? { left: 0, right: innerWidth, top: 0, bottom: innerHeight } : st, R = a.right - r.width - 14, L = a.left + 14, mid = (a.left + a.right - r.width) / 2 + (dlg ? 0 : 70), xs = (busy ? [R, L, mid] : [Math.min(R, mid), R, L]).map(x => Math.max(4, x)); let best = null; // 左側有面板，中線和選取卡片一樣偏右 70
+  for (const x of xs) for (let k = 0, n = Math.floor((a.bottom - a.top - r.height - 20) / 6); k <= n && best?.[0] !== 0; k++) { const y = busy ? a.bottom - r.height - 12 - k * 6 : a.top + 12 + k * 6; const s = over(x, y); if (!best || s < best[0]) best = [s, x, y]; if (!s) break; }
   if (best) Object.assign(box.style, { left: best[1] + 'px', top: best[2] + 'px', right: 'auto', bottom: 'auto' });
 }
 export function toast(msg, kind = '', action) {
   const box = $('#toasts');
   const t = h('div', { class: 'toast ' + kind }, h('span', {}, msg));
   if (action) t.append(h('button', { class: 'btn sm', onclick: () => { t.remove(); action.run(); } }, action.label));
+  if (!box.children.length) box.style.left = ''; // 新的一批重新從上方找位置
   while (box.children.length > 2) box.firstChild.remove();
   box.append(t); clearToast(); if (!toastT) toastT = setInterval(() => { if (box.children.length) clearToast(); else { clearInterval(toastT); toastT = 0; } }, 200);
   setTimeout(() => t.remove(), action ? 9000 : kind === 'err' ? 7000 : 3500);
