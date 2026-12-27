@@ -91,7 +91,7 @@ def flow_library(u):
     pg.click(".row:has-text('內六角')"); u.tool("貼附"); settle(pg); u.world(12, 9, 20); settle(pg); pos = pg.evaluate("EasyCAD.S.doc.nodes[1].pos"); assert near(pos[2], 20) and near(pos[0], 0), pos
     u.tool("陣列"); settle(pg); assert not u.errs(); pg.keyboard.press("Control+a"); settle(pg); u.shot("multi"); pg.click("#props button:has-text('群組')"); settle(pg); assert pg.evaluate("[EasyCAD.vp.items.length, EasyCAD.S.doc.nodes.at(-1).in.length]") == [2, 2]
     pg.click(".row:has-text('方塊')"); settle(pg); assert pg.evaluate("EasyCAD.vp.items.some(i=>i.ghost)"); u.shot("ghost")
-    pg.evaluate("EasyCAD.load({name:'x',nodes:[]})"); settle(pg); u.tool("方塊"); settle(pg); pg.keyboard.press("Escape"); u.tool("圓柱"); settle(pg); assert pg.evaluate("EasyCAD.S.doc.nodes[1].pos[2]") == 0
+    pg.evaluate("EasyCAD.load({name:'x',nodes:[]})"); settle(pg); u.tool("方塊"); settle(pg); pg.keyboard.press("Escape"); u.tool("圓柱"); settle(pg); assert pg.evaluate("EasyCAD.S.doc.nodes[1].pos[2]") == 0; pg.locator(".toast button:text-is('改放原位')").last.click(); settle(pg)
     pg.evaluate("document.activeElement.blur()"); pg.click(".row:has-text('方塊')"); pg.click(".row:has-text('圓柱')", modifiers=["Control"]); u.tool("差集"); assert near(u.vol(), 24000 - math.pi * 100 * 20), u.vol(); u.shot("cut")
     pg.evaluate("document.activeElement.blur()"); pg.keyboard.press("Control+d"); settle(pg); assert pg.evaluate("EasyCAD.S.doc.nodes.length") == 6 and not u.errs()
 
@@ -203,6 +203,34 @@ def flow_hold(u):
         b = pg.locator("#viewbar button[aria-label='移動（G）']").bounding_box(); x, y = b["x"] + 10, b["y"] + 10; pg.mouse.move(x, y); pg.mouse.down(); pg.mouse.move(x + 50, y - 60, steps=5); assert "放開完成" in pg.inner_text("#hint"); pg.mouse.up(); settle(pg); assert n()[0] != [70, 0, 0]
         J("d=>EasyCAD.load(d)", PLATES); settle(pg); J("EasyCAD.select([{id:'b'},{id:'a'}])"); J("document.activeElement.blur()"); pg.keyboard.press("j"); pg.locator("#hint .sides").wait_for(); settle(pg); u.shot(f"sides{w}")
         assert J("(()=>{const h=document.querySelector('#hint').getBoundingClientRect(),s=document.querySelector('#stage').getBoundingClientRect(),c=document.querySelector('#cube-wrap').getBoundingClientRect();return h.left>=s.left&&h.right<=s.right&&(h.right<=c.left||h.top>=c.bottom)})()"), w
+
+
+def flow_place(u):
+    """新零件不和現有零件疊在一起；可改放原位、一次復原、精靈整組移開"""
+    pg = u.pg; J = pg.evaluate; S = """(()=>{const V=EasyCAD.vp,r=EasyCAD.S.doc.nodes,u=new Set(r.flatMap(n=>n.in||[])),b=r.filter(n=>!u.has(n.id)&&n.type!=='sketch').map(n=>V.box([n.id]));let k=0;b.forEach((p,i)=>b.slice(0,i).forEach(q=>{if(p.min.x<q.max.x-.05&&p.max.x>q.min.x+.05&&p.min.y<q.max.y-.05&&p.max.y>q.min.y+.05)k++}));return [b.length,k]})()"""
+    for i, t in enumerate(("方塊", "圓柱", "方塊", "方塊", "圓柱")): u.tool(t); settle(pg); pg.wait_for_timeout(120); assert J(S) == [i + 1, 0], (t, J(S))
+    assert J("EasyCAD.S.doc.nodes[0].pos") == [0, 0, 0]; u.shot("place"); J("document.activeElement.blur()"); pg.keyboard.press("Control+z"); settle(pg); assert J(S) == [4, 0]; pg.keyboard.press("Control+y"); settle(pg); assert J(S) == [5, 0]
+    J("EasyCAD.load({name:'x',nodes:[]})"); settle(pg); u.tool("方塊"); settle(pg); J("EasyCAD.select([])")
+    for i in range(3):
+        J("document.activeElement.blur()"); pg.keyboard.press("p"); pg.wait_for_selector(".dlg.lib .card"); pg.fill(".dlg.lib input", "內六角"); pg.wait_for_timeout(300); pg.locator(".dlg.lib .card").first.dblclick(); pg.wait_for_selector(".dlg.lib", state="detached"); settle(pg); pg.wait_for_timeout(200); assert J(S) == [i + 2, 0], J(S)
+    J("EasyCAD.load({name:'x',nodes:[]})"); settle(pg); u.tool("方塊"); settle(pg); u.tool("圓柱"); settle(pg); assert J("EasyCAD.S.doc.nodes[1].pos[0]") != 0 or J("EasyCAD.S.doc.nodes[1].pos[1]") != 0; pg.locator(".toast button:text-is('改放原位')").last.click(); settle(pg); assert J("EasyCAD.S.doc.nodes[1].pos") == [0, 0, 0]
+    J("EasyCAD.load({name:'x',nodes:[]})"); settle(pg); u.tool("方塊"); settle(pg); J("EasyCAD.select([])"); u.world(0, 0, 20); u.tool("圓柱"); settle(pg); assert J("EasyCAD.S.doc.nodes[1].pos") == [0, 0, 20]  # 點了面就貼在面上
+    for w, ok in (("calibCubeTool", None), ("gearWizard", ".dlg footer .pri"), ("scotchYokeWizard", ".dlg footer .pri")):  # 整組一起移，彼此位置與運動軸心不變
+        G = "(()=>{const u=new Set(EasyCAD.S.doc.nodes.flatMap(n=>n.in||[]));return EasyCAD.S.doc.nodes.filter(n=>!u.has(n.id)&&n.type!=='sketch'&&n.id!=='z').map(n=>{const b=EasyCAD.vp.box([n.id]),m=n.motion;return [b.min.x,b.min.y,b.max.x,b.max.y,m&&m.kind!=='slide'&&typeof m.cx==='number'?m.cx:null]})})()"
+        def go(ok):
+            for _ in range(8 if ok else 0):
+                b = pg.locator(".modal .pri:visible")
+                if not b.count(): return
+                b.last.click(); pg.wait_for_timeout(150)
+        def make(ns): J("d=>EasyCAD.load(d)", {"name": "x", "nodes": ns}); settle(pg); J("w=>import('/js/wizards.js').then(m=>{m[w]({vp:EasyCAD.vp,mo:EasyCAD.mo})})", w); go(ok); pg.wait_for_function("k=>EasyCAD.S.doc.nodes.length>k", arg=len(ns)); settle(pg); pg.wait_for_timeout(300); settle(pg); J("EasyCAD.mo.close()"); return J(G)
+        p = make([]); q = make([{"id": "z", "type": "box", "name": "原有", "p": {"l": 60, "w": 60, "h": 10}, "in": [], "pos": [0, 0, 0], "rot": [0, 0, 0]}]); dx, dy = q[0][0] - p[0][0], q[0][1] - p[0][1]; assert len(p) == len(q) and abs(dx) + abs(dy) > 1, (w, p, q)
+        for a, b in zip(p, q): assert all(abs(b[k] - a[k] - (dx, dy)[k % 2]) < .02 for k in range(4)) and (a[4] is None or b[4] is None or abs(b[4] - a[4] - dx) < .02) and (b[0] >= 30 or b[2] <= -30 or b[1] >= 30 or b[3] <= -30), (w, a, b, dx, dy)
+        u.shot("place-" + w)
+        if w == "gearWizard": x = J("EasyCAD.S.doc.nodes.find(n=>n.name==='從動齒輪').pos[0]"); assert "齒輪模數" in str(x), x  # 保留算式
+    C = """(()=>{const t=document.querySelector('#toasts').getBoundingClientRect(),o=[...document.querySelectorAll('button,input,select,textarea,#viewbar,#cube-wrap,#sel-chip,#hint,.coach')].filter(e=>!e.closest('#toasts')).map(e=>[e,e.getBoundingClientRect()]).filter(([e,r])=>r.width&&r.height&&r.left<t.right&&r.right>t.left&&r.top<t.bottom&&r.bottom>t.top).map(([e])=>e.id||e.className||e.textContent);return [t.width,o,t.left>=0&&t.right<=innerWidth&&t.top>=0&&t.bottom<=innerHeight]})()"""
+    for w, h in ((1500, 900), (1100, 700), (900, 650)):  # 通知不可蓋住按鈕
+        pg.set_viewport_size({"width": w, "height": h}); J("EasyCAD.load({name:'x',nodes:[]})"); settle(pg); u.tool("方塊"); settle(pg); u.tool("圓柱"); settle(pg); pg.wait_for_timeout(500); r = J(C); assert r[0] and not r[1] and r[2], (w, r); u.shot(f"toast{w}")
+        J("document.activeElement.blur()"); pg.keyboard.press("j"); pg.wait_for_timeout(400); r = J(C); assert not r[1] and r[2], (w, r); pg.keyboard.press("Escape")
 
 
 def flow_through(u):

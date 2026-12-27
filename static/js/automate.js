@@ -44,9 +44,19 @@ function moveMotion(m, D) {
   else { const t = new T.Vector3().setFromMatrixPosition(D).toArray(); ['cx', 'cy', 'cz'].forEach((k, j) => { m[k] = add(m[k], t[j]); }); }
 }
 /** 平移頂層物件（含黏合的），不必等重建完成 */
-export function translate(ids, v, key) {
+export function translate(ids, v, key, run = commit) {
   const D = new T.Matrix4().makeTranslation(...v);
-  commit(() => { for (const i of ids) { const n = node(i); n.pos = [0, 1, 2].map(k => add(n.pos?.[k], v[k])); moveMotion(n.motion, D); } }, key);
+  run(() => { for (const i of ids) { const n = node(i); n.pos = [0, 1, 2].map(k => add(n.pos?.[k], v[k])); moveMotion(n.motion, D); } }, key);
+}
+
+/** 新零件的空位：從上方看不和 others 重疊、離原位最近的平移量 [x, y]；本來就沒重疊時為 null */
+export function freeSpot(me, others, gap = 10) {
+  others = others.filter(b => !b.isEmpty()); const hit = (x, y, g) => others.some(b => me.min.x + x < b.max.x + g && me.max.x + x > b.min.x - g && me.min.y + y < b.max.y + g && me.max.y + y > b.min.y - g);
+  if (!hit(0, 0, -0.05)) return null;
+  const xs = [0], ys = [0]; // 只需試每個零件的四邊外側
+  for (const b of others) { xs.push(Math.ceil(b.max.x + gap - me.min.x), Math.floor(b.min.x - gap - me.max.x)); ys.push(Math.floor(b.min.y - gap - me.max.y), Math.ceil(b.max.y + gap - me.min.y)); }
+  let best = null; for (const x of new Set(xs)) for (const y of new Set(ys)) { const c = Math.hypot(x, y) * (x < 0 || y > 0 ? 1.25 : 1); if ((!best || c < best[0]) && !hit(x, y, gap - 0.01)) best = [c, x, y]; } // 距離相近時優先放右側或前側
+  return best.slice(1);
 }
 
 export class Adjust {

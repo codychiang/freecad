@@ -1,12 +1,12 @@
 import { $, h, ic, ibtn, toast, modal, ask, menu, fmt } from './ui.js';
 import { TYPES, MATERIALS, SWATCHES, defaults } from './schema.js';
-import { S, on, api, apiJson, node, layers, layerOf, isVisible, isLocked, roots, consumed, parentsOf, rootOf, newId, uniqueName, commit, load, rebuild, building, doUndo, doRedo, canUndo, canRedo, isSolid, select } from './store.js';
+import { S, on, api, apiJson, node, layers, layerOf, isVisible, isLocked, roots, consumed, parentsOf, rootOf, newId, uniqueName, commit, amend, load, rebuild, building, doUndo, doRedo, canUndo, canRedo, isSolid, select } from './store.js';
 import { Viewport, T, getMesh } from './viewport.js';
 import { Sketcher } from './sketcher.js';
 import { Motion } from './motion.js';
 import { withProgress, setLabel } from './progress.js';
 import * as adv from './advanced.js';
-import { Adjust, autoDialog, glueToggle, mates, suggest } from './automate.js';
+import { Adjust, freeSpot, translate, autoDialog, glueToggle, mates, suggest } from './automate.js';
 import { Joints, relatedOf, jointsOf, unjoin, copyJoints } from './joints.js';
 import { Grab } from './grab.js';
 import { Assembly } from './assembly.js';
@@ -53,7 +53,23 @@ function itemsFor(id, extra = {}) {
   return r.parts.map((p, k) => ({ id, k, h: p.h, u: p.u, m: m.clone().multiply(mat4(p.m)), own: mat4(p.m), color: p.c, mat: n.material, kind: r.kind, ...extra }));
 }
 S.extraShow = () => [...(session?.show || []), ...selIds().filter(i => consumed().has(i))];
+/** 剛加入的零件若和現有零件重疊，就移到旁邊的空位；併入同一步復原。回傳 true 表示已移動，會再重建一次 */
+let known = { doc: null, ids: new Set() }, placed = null;
+async function placeNew() {
+  const doc = S.doc, was = known, ids = new Set(doc.nodes.map(n => n.id)), solid = roots().filter(n => n.type !== 'sketch');
+  if (was.doc !== doc || !(S.fit || S.fresh)) { known = { doc, ids }; S.fresh = null; return false; }
+  const add = solid.filter(n => S.fresh ? S.fresh.includes(n.id) : [...subtree(n.id)].every(i => !was.ids.has(i))), rest = solid.filter(n => !add.includes(n) && isVisible(n));
+  if (add.some(n => !S.res.nodes[n.id])) return false; // 還沒重建完
+  known = { doc, ids }; S.fresh = null; if (!add.length || !rest.length) return false;
+  const box = async n => { const b = new T.Box3(); for (const q of itemsFor(n.id)) { const m = await getMesh(q.h); if (m.bbox) b.union(new T.Box3(new T.Vector3(...m.bbox[0]), new T.Vector3(...m.bbox[1])).applyMatrix4(q.m)); } return b; };
+  const all = await Promise.all([...add, ...rest].map(box)), me = new T.Box3(); all.slice(0, add.length).forEach(b => me.union(b)); if (me.isEmpty() || S.doc !== doc || add.some(n => !node(n.id))) return false;
+  const v = freeSpot(me, all.slice(add.length)); if (!v) return false;
+  placed = add.map(n => n.id); translate(placed, [...v, 0], null, amend);
+  document.querySelector('.toast.placed')?.remove(); toast(`已把${add.length === 1 ? `「${add[0].name}」` : '新零件'}放在旁邊，避免重疊`, 'ok placed', { label: '改放原位', run: () => { if (S.doc === doc && add.every(n => node(n.id))) { translate(add.map(n => n.id), [-v[0], -v[1], 0]); renderProps(); } } });
+  renderProps(); return true;
+}
 async function refreshView() {
+  if (await placeNew()) return;
   $('#mode-tabs').hidden = !roots().some(n => n.type !== 'sketch');
   if (S.fit) { asm.set('asm', true); }
   if (asm.mode === 'print') {
@@ -68,6 +84,7 @@ async function refreshView() {
   try { if (!await vp.setItems(items)) return; } catch (e) { toast(e.message, 'err'); return; }
   mo.refresh(S.res, S.fit); asm.refreshed(); if (asm.fit) { asm.fit = false; vp.fit(null, new T.Vector3(1, -1.25, 0.85)); }
   if (S.fit) { S.fit = false; vp.setRoll(0, true); vp.fit(null, new T.Vector3(1, -1.25, 0.85), true); }
+  if (placed) { const b = vp.box(placed), c = [b.min, b.max].map(p => p.clone().project(vp.cam)); placed = null; if (!b.isEmpty() && c.some(p => Math.abs(p.x) > 0.95 || Math.abs(p.y) > 0.95)) vp.fit(); }
   mark(); updateGizmo(); stats(); applySection();
   $('#empty').replaceChildren(...(S.doc.nodes.length ? [] : [h('div', {}, h('h3', {}, '從哪裡開始？'), h('p', {}, '放一個基本體、開啟精靈一步步建立機構，或在平面上畫草圖再擠出。240 種標準零件與 54 項精靈工具隨時可用。'), h('div', { class: 'acts' }, h('button', { class: 'btn pri', onclick: () => wiz.openWizardHub(wizCtx) }, ic('spark'), '精靈工具'), h('button', { class: 'btn', onclick: () => gd.startTour(guideCtx) }, ic('help'), '互動導覽'), h('button', { class: 'btn', onclick: () => cmd.sketch() }, ic('sketch'), '畫草圖'), h('button', { class: 'btn', onclick: () => cmd.box() }, ic('box'), '方塊'), h('button', { class: 'btn', onclick: () => cmd.library() }, ic('part'), '零件庫')))]));
 }
@@ -154,6 +171,7 @@ function add(type, { p = {}, ins = [], name, ...rest } = {}, noSel) {
     const ps = mod && isSolid(mod) ? parentsOf(mod) : []; d.nodes.push(n); for (const q of ps) q.in = q.in.map(i => i === mod ? id : i);
     for (const s of d.nodes) if (s.type === 'sketch' && ins.length === 1 && false) s.p.ref.node = id;
   });
+  if (!ins.length && type !== 'sketch' && !rest.pos) (S.fresh ||= []).push(id);
   treeOpen.add(id); if (!noSel) select([{ id }]); return id;
 }
 function target(label) { // 目前要修改的實體
