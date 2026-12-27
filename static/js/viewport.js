@@ -61,6 +61,9 @@ void main(){float f=1.-smoothstep(.3,1.,distance(w.xy,c)/r);float a=max(g(s)*.22
 vec3 k=col;vec2 d=fwidth(w.xy);if(abs(w.y)<d.y*.8){k=vec3(.9,.35,.33);a=.75*f;}else if(abs(w.x)<d.x*.8){k=vec3(.35,.7,.4);a=.75*f;}
 if(a<.01)discard;gl_FragColor=vec4(k,a);}`;
 
+/** 角度收在 -180° 到 180° */
+const wrap = a => { const r = a % (2 * Math.PI); return r > Math.PI ? r - 2 * Math.PI : r <= -Math.PI ? r + 2 * Math.PI : r; };
+
 export class Viewport {
   constructor(el, cb) {
     this.el = el; this.cb = cb; this.items = []; this.mode = 'shaded'; this.showEdges = true; this.pick = null; this.clip = null;
@@ -70,8 +73,14 @@ export class Viewport {
     const s = this.scene = new T.Scene(); s.environment = makeEnv(r); s.environmentIntensity = 0.75; lights(s);
     this.persp = new T.PerspectiveCamera(35, 1, 0.1, 1e5); this.ortho = new T.OrthographicCamera(-1, 1, 1, -1, -1e5, 1e5);
     for (const c of [this.persp, this.ortho]) { c.up.set(0, 0, 1); c.position.set(120, -150, 100); }
+    // 平面旋轉：對準目標後再繞視線轉 roll（弧度，正值為畫面順時針）；OrbitControls 每次更新都會呼叫 lookAt，其餘功能不必各自處理
+    this.roll = this.rollEnd = 0;
+    for (const c of [this.persp, this.ortho]) { const at = c.lookAt; c.lookAt = (...a) => { at.apply(c, a); if (this.roll) c.rotateZ(this.roll); }; }
     this.cam = this.persp;
     const o = this.orbit = new OrbitControls(this.cam, r.domElement);
+    // 拖曳量先從螢幕方向換算回未旋轉的方向
+    o._rotateLeft = a => { o._sphericalDelta.theta -= a * Math.cos(this.roll); o._sphericalDelta.phi += a * Math.sin(this.roll); };
+    o._rotateUp = a => { o._sphericalDelta.theta -= a * Math.sin(this.roll); o._sphericalDelta.phi -= a * Math.cos(this.roll); };
     o.mouseButtons = { LEFT: T.MOUSE.ROTATE, MIDDLE: T.MOUSE.ROTATE, RIGHT: T.MOUSE.PAN }; o.zoomToCursor = true; o.rotateSpeed = 0.9; o.zoomSpeed = 1.4;
     o.addEventListener('change', () => this.draw());
     this.grid = new T.Mesh(new T.PlaneGeometry(1, 1), new T.ShaderMaterial({ vertexShader: GRID_V, fragmentShader: GRID_F, transparent: true, depthWrite: false, side: T.DoubleSide, uniforms: { s: { value: 1 }, r: { value: 100 }, c: { value: new T.Vector2() }, col: { value: new T.Color('#8b95a3') } } }));
@@ -193,21 +202,44 @@ export class Viewport {
     const a = Math.min(1, this.persp.aspect), d = r / Math.sin(this.persp.fov * Math.PI / 360) / a * 1.06;
     const p1 = c.clone().add(dir.clone().normalize().multiplyScalar(d)), p0 = this.cam.position.clone(), t0 = this.orbit.target.clone(), h0 = this.ortho.top / this.ortho.zoom, h1 = d * Math.tan(this.persp.fov * Math.PI / 360);
     const v0 = p0.clone().sub(t0), v1 = p1.clone().sub(c), n0 = v0.clone().normalize(), q = new T.Quaternion().setFromUnitVectors(n0, v1.clone().normalize());
+    const id = this.lookId = (this.lookId || 0) + 1; this.lookDir = v1.clone();
     const st = performance.now(), dur = instant || matchMedia('(prefers-reduced-motion:reduce)').matches ? 0 : 320;
     const step = () => {
+      if (id !== this.lookId) return;
       const k = dur ? Math.min(1, (performance.now() - st) / dur) : 1, e = 1 - (1 - k) ** 3;
       this.orbit.target.lerpVectors(t0, c, e);
       const v = k < 1 ? n0.clone().applyQuaternion(new T.Quaternion().slerp(q, e)).multiplyScalar(v0.length() + (v1.length() - v0.length()) * e) : v1;
       this.cam.position.copy(this.orbit.target).add(v);
       if (this.cam === this.ortho) { this.ortho.top = h0 + (h1 - h0) * e; this.ortho.zoom = 1; this.syncOrtho(); }
+      this.orbit.update(); this.draw(); if (k < 1) requestAnimationFrame(step); else this.lookDir = null;
+    };
+    step();
+  }
+  view(dir) { this.setRoll(0); const v = new T.Vector3(...dir); if (!v.x && !v.y) v.y = -1e-4; this.look(this.box().isEmpty() ? new T.Vector3() : this.box().getCenter(new T.Vector3()), this.radius || 50, v); }
+
+  /** 平面旋轉到指定角度（弧度），走最短方向 */
+  setRoll(a, instant) { this.rollTo(this.roll + wrap(a - this.roll), instant); }
+  /** 再轉一個角度；連續呼叫會從上一次的目標接著算 */
+  turn(a) { this.rollTo(this.rollEnd + a); }
+  rollTo(end, instant) {
+    const id = this.rollId = (this.rollId || 0) + 1, from = this.roll, st = performance.now(), dur = instant || matchMedia('(prefers-reduced-motion:reduce)').matches ? 0 : 320; this.rollEnd = end;
+    const step = () => {
+      if (id !== this.rollId) return;
+      const k = dur ? Math.min(1, (performance.now() - st) / dur) : 1;
+      if (k < 1) this.roll = from + (end - from) * (1 - (1 - k) ** 3); else { const r = wrap(end); this.roll = this.rollEnd = Math.abs(r) < 1e-6 ? 0 : r; }
       this.orbit.update(); this.draw(); if (k < 1) requestAnimationFrame(step);
     };
     step();
   }
-  view(dir) { const v = new T.Vector3(...dir); if (!v.x && !v.y) v.y = -1e-4 * Math.sign(v.z || 1); this.look(this.box().isEmpty() ? new T.Vector3() : this.box().getCenter(new T.Vector3()), this.radius || 50, v); }
+  /** 是否已正對某面（1° 內；移動中以目的地判斷）。上、下視圖還要方位沒有轉歪 */
+  facing(dir) {
+    const v = (this.lookDir || this.cam.position.clone().sub(this.orbit.target)).clone().normalize(), d = new T.Vector3(...dir), t = Math.cos(Math.PI / 180);
+    return v.dot(d) > t && (!d.z || -v.y > t * Math.hypot(v.x, v.y));
+  }
 
-  /** 繞目前中心旋轉視角（弧度） */
-  spin(az, pol) {
+  /** 繞目前中心旋轉視角（弧度，螢幕方向） */
+  spin(dx, dy) {
+    const cs = Math.cos(this.roll), sn = Math.sin(this.roll), az = dx * cs + dy * sn, pol = dy * cs - dx * sn;
     const t = this.orbit.target, v = this.cam.position.clone().sub(t), r = v.length(), a = Math.atan2(v.y, v.x) - az, p = Math.min(Math.PI - 1e-3, Math.max(1e-3, Math.acos(v.z / r) - pol));
     this.cam.position.set(t.x + r * Math.sin(p) * Math.cos(a), t.y + r * Math.sin(p) * Math.sin(a), t.z + r * Math.cos(p)); this.orbit.update(); this.draw();
   }
