@@ -120,11 +120,18 @@ function selChip(top) {
   const n = node(ids[0]), rel = vp.related.filter(i => node(i) && isVisible(node(i))), part = consumed().has(ids[0]);
   el.replaceChildren(...[h('i', { class: 'dot' }), h('span', {}, ids.length > 1 ? h('b', {}, `已選取 ${ids.length} 個零件`) : [part ? '已選取特徵 ' : '已選取整個零件 ', h('b', {}, n?.name || '')], ids.length === 1 && s.sub && h('small', {}, `點到的${s.sub.kind === 'face' ? '面' : '邊'}：${descInfo(s.sub.kind, s.sub.info)}`)), part && h('button', { class: 'btn sm', onclick: () => select([{ id: rootOf(ids[0]) }]) }, '選整個零件'), rel.length && h('span', { class: 'rel' }, h('i', { class: 'dot blue' }), `${rel.length} 件相關零件`), rel.length && h('button', { class: 'btn sm', title: '把黏合或接合在一起的零件一起選取', onclick: () => select([...top, ...rel].map(id => ({ id }))) }, '一起選取')].filter(Boolean));
 }
-function onClick(hit, e) {
+/** 點到幾件重疊的地方：先選最上面那件（Ctrl 加選時先不動），再列出來讓人改選 */
+function pickShared(list, e) {
+  const add = e.ctrlKey || e.shiftKey, by = { ctrlKey: e.ctrlKey, shiftKey: e.shiftKey }; if (!add) onClick(list[0], by, true);
+  const m = menu({ x: e.clientX + 6, y: e.clientY }, list.map((q, i) => ({ label: node(q.item.id).name, icon: node(q.item.id).type, key: i ? undefined : '最上面', over: () => { vp.related = []; vp.highlight([{ id: q.item.id }]); }, run: () => onClick(q, by, true) })));
+  m.prepend(h('p', { class: 'mt' }, '這裡有元件重疊，要選哪一個？')); m.shutdown = mark;
+}
+function onClick(hit, e, sure) {
   if (session) { if (hit) session.onPick(hit); return; }
   if (measuring) { measurePick(hit); return; }
   if (!hit) { if (!e.ctrlKey) select([]); return; }
   if (isLocked(node(hit.item.id))) { toast(`「${node(hit.item.id).name}」所在的圖層已鎖定`); return; }
+  if (!sure && asm.mode === 'asm' && hit.item.kind !== 'sketch') { const l = vp.shared(e, hit).filter(q => node(q.item.id) && !isLocked(node(q.item.id))); if (l.length > 1) { pickShared(l, e); return; } }
   const s = { id: hit.item.id, sub: hit.item.kind === 'sketch' || hit.item.print ? null : { kind: hit.kind, i: hit.i, h: hit.item.h, k: hit.item.k, info: infoOf(hit), own: hit.item.own, m: hit.item.m } };
   if (e.ctrlKey || e.shiftKey) { const same = S.sel.find(q => q.id === s.id && q.sub?.i === s.sub?.i && q.sub?.kind === s.sub?.kind); select(same ? S.sel.filter(q => q !== same) : [...S.sel, s]); }
   else select([s]);
@@ -1039,14 +1046,18 @@ $('#ribbon').append(
   grp(T_('fuse', '合併選取的實體'), T_('cut', '第一個減去其餘實體'), T_('common', '保留重疊部分')), grp(tool('linear', '陣列', () => cmd.linear(), '線性陣列'), tool('polar', '環形', () => cmd.polar(), '環形陣列'), T_('mirror'), T_('group', '將零件組成組件')),
   grp(tool('join', '接合', () => cmd.join(), '點兩個零件要接在一起的位置，自動移過去裝好（J）'), tool('attach', '貼附', () => cmd.attach(), '把物件對齊到面或圓孔'), tool('auto', '自動組裝', () => cmd.auto(), '齒輪自動對齒、設定運轉並補上軸承、軸、防脫件與底座'), tool('glue', '黏合', () => cmd.glue(), '把選取的零件黏在一起移動；再按一次解除'), tool('measure', '量測', () => cmd.measure(), '量測距離、角度與尺寸（M）'), tool('common2', '檢查', () => cmd.check(), '檢查零件有沒有裝好：已接合、差一點、互相穿入、超出列印床（C）'), tool('section', '剖面', () => cmd.section(), '切開模型檢查內部')));
 /** 寬度不夠時，把右邊放不下的工具收進最右側小箭頭的下拉選單 */
-const moreB = h('button', { id: 'tool-more', class: 'tool', title: '更多工具', 'aria-label': '更多工具', 'aria-haspopup': 'menu', hidden: true, onclick: () => openMore(), onpointerenter: e => { if (e.pointerType === 'mouse' && !e.buttons && !document.querySelector('.menu')) openMore(true); } }, ic('down')); $('#ribbon').append(moreB);
+const moreB = h('button', { id: 'tool-more', class: 'tool', title: '更多工具', 'aria-label': '更多工具', 'aria-haspopup': 'menu', 'aria-expanded': 'false', hidden: true, onclick: () => { if (!more) openMore(); else if (more.hover && performance.now() - more.t0 < 400) more.hover = false; else more.m.shut(); }, onpointerenter: e => { if (e.pointerType === 'mouse' && !e.buttons && !document.querySelector('.menu')) openMore(true); } }, ic('down')); $('#ribbon').append(moreB);
+/** 滑過是暫時展開，移開就收；點一下切換顯示與隱藏，點開的會固定住。剛滑過去就點（0.4 秒內）視為要固定，不是要收起 */
+let more = null;
 function openMore(hover) {
   const out = []; for (const g of $('#ribbon').querySelectorAll('.grp')) { const l = [...g.children].filter(t => t.hidden); if (l.length) out.push(...(out.length ? [null] : []), ...l.map(t => ({ label: t.textContent, icon: t.dataset.ic, key: t.classList.contains('on') ? '使用中' : undefined, run: () => t.click() }))); }
-  const m = menu(moreB, out, hover); if (!hover) return;
-  let t = 0; const stay = () => clearTimeout(t), go = () => { stay(); t = setTimeout(() => { m.shut(); moreB.removeEventListener('pointerenter', stay); moreB.removeEventListener('pointerleave', go); }, 250); }; // 留一點時間讓滑鼠從箭頭移到選單
+  const m = menu(moreB, out, hover), o = more = { m, hover, t0: performance.now() }; m.own = moreB; moreB.classList.add('on'); moreB.setAttribute('aria-expanded', 'true');
+  let t = 0; const stay = () => clearTimeout(t), go = () => { stay(); if (o.hover) t = setTimeout(() => o.hover && m.shut(), 250); }; // 留一點時間讓滑鼠從箭頭移到選單
   for (const e of [m, moreB]) { e.addEventListener('pointerenter', stay); e.addEventListener('pointerleave', go); }
+  m.shutdown = () => { stay(); more = null; moreB.classList.remove('on'); moreB.setAttribute('aria-expanded', 'false'); moreB.removeEventListener('pointerenter', stay); moreB.removeEventListener('pointerleave', go); };
 }
 function fitRibbon() {
+  more?.m.shut();
   const box = $('#ribbon'), all = [...box.querySelectorAll('.grp>.tool')], groups = [...box.querySelectorAll('.grp')], wide = () => groups.reduce((w, g) => w + g.getBoundingClientRect().width, 0) + (moreB.hidden ? 0 : moreB.offsetWidth) > Math.min(box.clientWidth, innerWidth) - 8;
   all.forEach(t => { t.hidden = false; }); groups.forEach(g => { g.hidden = false; }); moreB.hidden = true; if (!wide()) return; moreB.hidden = false;
   for (let i = all.length; i-- && wide();) { all[i].hidden = true; const g = all[i].parentNode; g.hidden = [...g.children].every(t => t.hidden); }

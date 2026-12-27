@@ -338,6 +338,15 @@ export class Viewport {
     }
     return hit;
   }
+  /** 游標處和 hit 這件佔到同一塊空間的零件，各附上最前面的面；第一個是 hit 本身。只是前後擋住或剛好貼著的不算 */
+  shared(e, hit) {
+    const ms = this.items.filter(x => x.mesh?.visible && !x.ghost && !x.print).map(x => x.mesh), was = ms.map(m => m.material.side), by = new Map(); ms.forEach(m => { m.material.side = T.DoubleSide; }); const hs = this.ray(e).intersectObjects(ms, false); ms.forEach((m, i) => { m.material.side = was[i]; });
+    for (const h of hs) { const x = h.object.userData.item; if (!by.has(x)) by.set(x, []); const l = by.get(x); if (!l.length || h.distance - l.at(-1).distance > 1e-3) l.push(h); } // 剛好打在三角形交界會重複算到
+    const all = [...by].filter(([, l]) => l.length % 2 === 0).map(([x, l]) => ({ x, l })), group = all.filter(q => q.x.id === hit.item.id), seen = new Set([hit.item.id]), out = [hit];
+    const meet = (p, q) => { for (let i = 0; i < p.l.length; i += 2) for (let j = 0; j < q.l.length; j += 2) if (Math.min(p.l[i + 1].distance, q.l[j + 1].distance) - Math.max(p.l[i].distance, q.l[j].distance) > 0.15) return true; return false; };
+    for (let i = 0; i < group.length; i++) for (const q of all) if (!group.includes(q) && meet(group[i], q)) { group.push(q); const h = q.l.find(h => !this.clip || this.clip.distanceToPoint(h.point) >= -1e-6); if (h && !seen.has(q.x.id)) { seen.add(q.x.id); out.push({ item: q.x, kind: 'face', i: find(q.x.d.faces, h.faceIndex * 3, 'n'), point: h.point }); } }
+    return out;
+  }
   /** 游標下由近到遠的所有面（含背面與被擋住的），或所有邊 */
   through(e) {
     const rc = this.ray(e), want = this.pick?.kind, only = this.pick?.id, first = this.front(e), out = first ? [first] : [], seen = new Set(), key = h => `${h.item.id}/${h.item.k}/${h.kind}/${h.i}`;

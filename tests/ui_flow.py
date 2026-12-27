@@ -388,6 +388,21 @@ def flow_tips(u):
     J("import('/js/ui.js').then(m=>m.toast('x','ok',{label:'試按',run:()=>{window.hit=1}}))"); pg.click(".toast button:text-is('試按')"); assert J("window.hit") == 1
 
 
+def flow_overlap(u):
+    """點到重疊的地方會列出元件讓人選；沒重疊、只是前後擋住、軸在孔裡都不跳出"""
+    pg = u.pg; J = pg.evaluate; sel = lambda: J("EasyCAD.S.sel.map(s=>s.id)"); at = lambda *p: J(AT, list(p)); tap = lambda *p: (pg.mouse.click(*at(*p)), pg.wait_for_timeout(150)); shown = lambda: pg.locator(".menu").count() == 1; names = lambda: pg.locator(".menu button").evaluate_all("l=>l.map(e=>[...e.childNodes].find(n=>n.nodeType===3).data)")
+    box = lambda i, l, w, h, p: {"id": i, "type": "box", "name": i, "p": {"l": l, "w": w, "h": h}, "in": [], "pos": p, "rot": [0, 0, 0]}; cyl = lambda i, d, h, p: {"id": i, "type": "cylinder", "name": i, "p": {"d": d, "h": h}, "in": [], "pos": p, "rot": [0, 0, 0]}
+    def load(ns): J("d=>EasyCAD.load(d)", {"name": "x", "nodes": ns}); settle(pg); u.fit(); J("EasyCAD.vp.view([0,0,1])"); pg.wait_for_timeout(500)
+    load([box("甲", 60, 50, 20, [0, 0, 0]), box("乙", 40, 30, 15, [40, 0, 0]), box("丙", 20, 20, 10, [90, 0, 0])])
+    tap(24, 5, 20); assert shown() and names() == ["甲", "乙"] and sel() == ["甲"], (names(), sel()); pg.hover(".menu button:has-text('乙')"); pg.wait_for_timeout(100); assert J("EasyCAD.vp.sels.map(s=>s.id)") == ["乙"]; u.shot("overlap"); pg.click(".menu button:has-text('乙')"); pg.wait_for_timeout(100); assert sel() == ["乙"] and not shown()
+    tap(24, 5, 20); assert shown(); pg.keyboard.press("Escape"); pg.wait_for_timeout(100); assert sel() == ["甲"] and not shown() and J("EasyCAD.vp.sels.map(s=>s.id)") == ["甲"]  # 不選就維持最上面那件
+    for x, w in ((-20, "甲"), (50, "乙"), (90, "丙")): tap(x, 5, 20 if w == "甲" else 15); assert not shown() and sel() == [w], (x, sel())
+    pg.keyboard.down("Control"); tap(24, 5, 20); assert shown() and sel() == ["丙"]; pg.locator(".menu button:has-text('乙')").click(); pg.keyboard.up("Control"); pg.wait_for_timeout(100); assert sel() == ["丙", "乙"], sel()  # Ctrl 加選
+    load([box("甲", 60, 50, 20, [0, 0, 0]), box("乙", 40, 30, 15, [0, 0, 30]), box("丙", 30, 20, 10, [0, 0, 45])]); tap(3, 4, 55); assert not shown() and sel() == ["丙"]  # 前後擋住或貼著
+    load([box("p", 60, 60, 10, [0, 0, 0]), cyl("q", 8, 40, [0, 0, -10]), {"id": "a", "type": "cut", "name": "孔板", "p": {}, "in": ["p", "q"], "pos": [0, 0, 0], "rot": [0, 0, 0]}, cyl("軸", 8, 30, [0, 0, -10])]); tap(1, 1, 20); assert not shown() and sel() == ["軸"]
+    load([box("甲", 60, 50, 20, [0, 0, 0]), box("乙", 60, 50, 20, [0, 0, 0]), box("丙", 20, 20, 60, [0, 0, -20])]); tap(3, 4, 40); assert shown() and sorted(names()) == sorted(["丙", "甲", "乙"]), names(); pg.keyboard.press("Escape")  # 完全重合、三件
+
+
 def flow_align(u):
     """對齊後不能疊在一起：對齊的軸保持對齊，另一個水平方向移開；可改成重疊、一次復原、多件、黏合、孔軸"""
     pg = u.pg; J = pg.evaluate; live = lambda i: J("i=>{const b=EasyCAD.vp.box([i]);return [...b.min.toArray(),...b.max.toArray()].map(v=>+v.toFixed(3))}", i)
@@ -421,8 +436,14 @@ def flow_ribbon(u):
         else: assert w >= 1500
     pg.set_viewport_size({"width": 1100, "height": 800}); pg.mouse.move(400, 500); pg.wait_for_timeout(250); assert not pg.locator(".menu").count()
     pg.hover("#tool-more"); pg.wait_for_selector(".menu"); pg.wait_for_timeout(400); assert pg.locator(".menu").count() == 1; pg.hover(".menu button:has-text('量測')"); pg.wait_for_timeout(500); assert pg.is_visible(".menu"); pg.mouse.move(400, 500, steps=5); pg.wait_for_selector(".menu", state="detached")  # 移過去展開，移開收起
-    pg.hover("#tool-more"); pg.click(".menu button:has-text('剖面')"); assert pg.is_visible("#section-box") and not pg.locator(".menu").count(); pg.mouse.move(400, 500); pg.click("#tool-more"); pg.click(".menu button:has-text('剖面')"); assert not pg.is_visible("#section-box"); pg.mouse.move(400, 500); pg.wait_for_timeout(350)
-    pg.click("#tool-more"); pg.click(".menu button:has-text('剖面')"); assert pg.is_visible("#section-box"); pg.click("#tool-more"); assert "使用中" in pg.inner_text(".menu button:has-text('剖面')"); pg.click(".menu button:has-text('剖面')"); assert not pg.is_visible("#section-box")
+    on, off = (lambda: pg.is_visible(".menu") and J("document.querySelector('#tool-more').getAttribute('aria-expanded')") == "true"), (lambda: not pg.locator(".menu").count() and J("document.querySelector('#tool-more').getAttribute('aria-expanded')") == "false")
+    away = lambda: (pg.mouse.move(400, 500), pg.wait_for_timeout(400)); tap = lambda: (pg.mouse.down(), pg.mouse.up(), pg.wait_for_timeout(400)); b = pg.locator("#tool-more").bounding_box(); go = lambda: pg.mouse.move(b["x"] + b["width"] / 2, b["y"] + b["height"] / 2)
+    go(); pg.wait_for_timeout(600); assert on(); tap(); assert off()  # 滑過展開後點一下：隱藏，不會又跳出來
+    pg.mouse.move(b["x"] + 8, b["y"] + 20); pg.wait_for_timeout(300); assert off(); tap(); assert on(); tap(); assert off(); tap(); away(); assert on()  # 再點切換；點開的移開也留著
+    go(); tap(); assert off(); away(); go(); pg.wait_for_timeout(100); assert on(); away(); assert off()  # 移開再移回來，恢復滑過展開
+    go(); tap(); away(); assert on(); pg.keyboard.press("Escape"); pg.wait_for_timeout(100); assert off()  # 一滑過去就點：固定；Esc 收起
+    go(); tap(); pg.mouse.click(400, 500); pg.wait_for_timeout(100); assert off()  # 點別處收起
+    go(); tap(); pg.click(".menu button:has-text('剖面')"); assert pg.is_visible("#section-box") and off(); away(); go(); pg.wait_for_timeout(100); assert "使用中" in pg.inner_text(".menu button:has-text('剖面')"); pg.click(".menu button:has-text('剖面')"); assert not pg.is_visible("#section-box") and off(); away()
     pg.set_viewport_size({"width": 1500, "height": 900}); pg.wait_for_timeout(250); assert not pg.is_visible("#tool-more") and pg.is_visible("#ribbon .tool:has-text('剖面')")
 
 

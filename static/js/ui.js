@@ -74,12 +74,12 @@ export function ask({ title, text, value, ok = '確定', danger, cancel = '取�
   });
 }
 
-/** quiet：滑鼠移過去自動展開時不搶走焦點。回傳的 shut() 可關閉選單 */
+/** quiet：滑鼠移過去自動展開時不搶走焦點。回傳的 shut() 可關閉選單；設了 own 的按鈕自己負責開關，按它不會先被關掉；shutdown 為關閉後的通知 */
 export function menu(anchor, items, quiet) {
   document.querySelector('.menu')?.remove();
   const m = h('div', { class: 'menu', role: 'menu' });
-  const close = () => { m.remove(); removeEventListener('pointerdown', away, true); removeEventListener('keydown', key, true); };
-  const away = e => { if (!m.contains(e.target)) close(); };
+  const close = () => { if (m.isConnected) { m.remove(); m.shutdown?.(); } removeEventListener('pointerdown', away, true); removeEventListener('keydown', key, true); };
+  const away = e => { if (!m.contains(e.target) && !m.own?.contains(e.target)) close(); };
   const key = e => {
     const b = [...m.querySelectorAll('button:not(:disabled)')], i = b.indexOf(document.activeElement);
     if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); }
