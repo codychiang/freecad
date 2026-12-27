@@ -297,7 +297,7 @@ export function diagnoseError(err, nodeType) {
 
 // ================= 6. 8 步聚光燈互動式功能導覽（Guided Tour）=================
 export function startTour(ctx) {
-  document.getElementById('ecad-tour')?.remove();
+  const open = document.getElementById('ecad-tour'); if (open) { open.shut(); return; }  // 再按一次就關閉
   const STEPS = [
     ['#ribbon', '1/8 建模工具列', '從左到右依序是「2D 草圖→3D 成形」、「基本體」、「240 種標準零件庫與 54 項精靈工具」、「圓角／薄殼／鑽孔」、「聯集／差集」與「接合／貼附／量測／檢查／剖面」。即使點到目前還不能用的按鈕，也會跳出步驟引導！'],
     ['#ribbon .tool.hero', '2/8 2D 草圖與精靈工具', '新手最快上手的兩條路：點「草圖 (K)」畫平面輪廓再按「擠出 (E)」；或直接點「精靈工具 (W)」一步步自動生成齒輪組、連桿、外殼盒、Gridfinity 收納盒、放樣與掃掠彎管！'],
@@ -315,7 +315,9 @@ export function startTour(ctx) {
   wrap.append(ring, card);
   document.body.appendChild(wrap);
 
-  const close = () => { removeEventListener('resize', place); removeEventListener('keydown', key, true); wrap.remove(); };
+  const btn = document.querySelector("#right-actions button[aria-label='8 步互動式介面導覽']"), lit = on => { btn?.classList.toggle('on', on); btn?.setAttribute('aria-pressed', on); };
+  const close = () => { removeEventListener('resize', place); removeEventListener('keydown', key, true); wrap.remove(); lit(false); };
+  wrap.shut = close; lit(true);
   const key = e => { if (e.key !== 'Escape') return; e.preventDefault(); e.stopPropagation(); close(); };
   const place = () => {
     const [sel, title, desc] = STEPS[idx];

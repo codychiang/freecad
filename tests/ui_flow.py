@@ -388,6 +388,20 @@ def flow_tips(u):
     J("import('/js/ui.js').then(m=>m.toast('x','ok',{label:'試按',run:()=>{window.hit=1}}))"); pg.click(".toast button:text-is('試按')"); assert J("window.hit") == 1
 
 
+def flow_tour(u):
+    """導覽再按一次就關閉；明亮主題不刺眼、文字看得清楚"""
+    pg = u.pg; J = pg.evaluate; b = "#right-actions button[aria-label='8 步互動式介面導覽']"; up = lambda: pg.locator("#ecad-tour").count(); lit = lambda: J("q=>document.querySelector(q).classList.contains('on')", b)
+    for _ in range(2): pg.click(b); assert up() == 1 and lit(); pg.click(b); assert up() == 0 and not lit()
+    pg.click(b); pg.click(".tour-card button:has-text('下一步')"); assert "2/8" in pg.inner_text(".tour-card"); pg.click(b); assert not up()  # 中途也能關
+    pg.click(b); assert "1/8" in pg.inner_text(".tour-card"); pg.keyboard.press("Escape"); assert not up() and not lit(); pg.click(b); pg.click("button[aria-label='停止教學']"); assert not up() and not lit()
+    J("document.documentElement.dataset.theme='light'"); J("d=>EasyCAD.load(d)", THREE); settle(pg); J("EasyCAD.vp.style()"); J("EasyCAD.select([{id:'b'}])"); settle(pg); u.shot("light-soft")
+    v = J("""()=>{const s=getComputedStyle(document.documentElement),L=n=>{const h=s.getPropertyValue('--'+n).trim().slice(1),f=h.length===3?[...h].map(c=>c+c).join(''):h;return [0,2,4].map(i=>parseInt(f.slice(i,i+2),16)/255).map(x=>x<=.04045?x/12.92:((x+.055)/1.055)**2.4).reduce((a,x,i)=>a+x*[.2126,.7152,.0722][i],0)};
+      return Object.fromEntries(['bg','panel','panel2','input','view1','view2','text','mute','faint','accent','ok','err'].map(n=>[n,L(n)]))}""")
+    assert all(v[k] < .82 for k in ("bg", "panel", "panel2", "input", "view1", "view2")), v  # 沒有接近純白的大面積
+    r = {k: round((v["panel"] + .05) / (v[k] + .05), 2) for k in ("text", "mute", "faint", "accent", "ok", "err")}; print("   對比", r); assert min(r.values()) >= 4.5, r
+    J("document.documentElement.dataset.theme='dark'")
+
+
 def flow_lastpick(u):
     """沒選零件就按移動或旋轉：用上一次選的；沒有上一次就用最後一個顯示的；按鈕、按住拖曳、G／R 都一樣"""
     pg = u.pg; J = pg.evaluate; sel = lambda: J("EasyCAD.S.sel.map(s=>s.id)"); blur = lambda: J("document.activeElement.blur()"); T3 = [dict(n, id=n["id"] + "9", glue=None) for n in THREE["nodes"]]

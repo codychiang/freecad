@@ -180,7 +180,7 @@ export class Viewport {
     this.hover(null); if (this.deep) this.hover(this.deep.list[this.deep.n]); this.style(); return true;
   }
   style() {
-    this.grid.material.uniforms.col.value.set(document.documentElement.dataset.theme === 'light' ? '#a3adba' : '#8b95a3');
+    this.grid.material.uniforms.col.value.set(document.documentElement.dataset.theme === 'light' ? '#808b99' : '#8b95a3');
     for (const x of this.items) {
       if (x.mesh) {
         const m = x.mesh.material, ghost = x.ghost, xr = this.mode === 'xray' || ghost;
