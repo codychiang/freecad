@@ -361,7 +361,7 @@ def flow_solid(u):
     for m in (False, True):  # 磁鐵開或關都不能插進去
         fresh(["b"], AB, m); drag((70, 0, 0), (15, 0, 0), "x"); a = live(); assert a[0] == 30 and a[1:3] == [-10, 0], a; assert m or "擋住" in say(), say(); drop(); assert live() == a, live()
     fresh(["b"], AB); drag((70, 0, 5), (20, 18, 5)); a = live(); assert a[0] == 30 and a[1] > 2, a; u.shot("solid"); pg.keyboard.press("Escape")  # 沿著表面滑
-    fresh(["b"], AB); drag((70, 0, 5), (-70, 0, 5)); a = live(); assert a[3] < -30, a; pg.keyboard.press("Escape")  # 另一邊有空位就能過去
+    fresh(["b"], AB); drag((70, 0, 5), (-70, 0, 5)); a = live(); assert abs(a[0] - 30) < .06, a; pg.keyboard.press("Escape")  # 不能越過對方跳到另一邊
     fresh(["b"], AB); drag((70, 0, 5), (20, 0, 5)); pg.keyboard.down("Alt"); pg.mouse.move(*at(19, 0, 5)); pg.wait_for_timeout(100); assert live()[0] < 20, live(); drop(); pg.keyboard.up("Alt"); a = live(); assert a[0] < 20; blur(); drag((19, 0, 5), (24, 0, 5)); assert live()[0] > a[0] + 3, live(); pg.keyboard.press("Escape")  # 原本就重疊的可以移動
     fresh(["b", "c"], [*AB, box("e", 20, 60, 10, [140, 0, 0])]); drag((70, 0, 0), (110, 0, 0), "x"); assert live("c")[3] == 130 and live()[0] == 80, (live(), live("c")); pg.keyboard.press("Escape")  # 圈選多件一起停
     fresh(["b"], AB); pg.click("#viewbar button[aria-label^='移動（G）']"); settle(pg)
@@ -483,6 +483,12 @@ def flow_threaded(u):
         t, p = drag(mag, up=250, key="z"); assert p[:2] == [0, 0] and p[2] > 24, (mag, t, p)  # 往上拉出來
         t, p = drag(mag, 45, keep=True); assert p[0] > 40, (mag, t, p)  # 拉出來後可以自由移動
     t, p = drag(False, 45, alt=True); assert p[0] > 40 and p[2] == 12, (t, p)  # Alt 直接穿過
+    for mag in (False, True):  # 按住 Alt 分開後先放開 Alt、再放開滑鼠：留在新位置，不彈回
+        J("d=>EasyCAD.load(d)", doc); settle(pg); u.fit(); J("m=>EasyCAD.checks.adjust.setMagnet(m)", mag); a, b = at(3, -3, 17), at(48, -3, 17); pg.mouse.move(*a); pg.keyboard.down("Alt"); pg.mouse.down(); pg.mouse.move(a[0] + 8, a[1]); pg.mouse.move(*b, steps=5); pg.keyboard.up("Alt"); pg.wait_for_timeout(60); pg.mouse.move(b[0] + 1, b[1]); pg.mouse.move(b[0] + 3, b[1] + 1); pg.wait_for_timeout(60); pg.mouse.up(); settle(pg); assert pos()[0] > 40, (mag, pos())
+    out = json.loads(json.dumps(doc)); out["nodes"][3]["pos"] = [45, 0, 12]  # 從旁邊快速拖向孔：不論快慢都停在墊圈外面
+    for steps in (1, 2, 30):
+        J("d=>EasyCAD.load(d)", out); settle(pg); u.fit(); J("EasyCAD.checks.adjust.setMagnet(false)"); a = at(48, -3, 17); pg.mouse.move(*a); pg.mouse.down(); pg.mouse.move(a[0] - 6, a[1]); pg.mouse.move(*at(3, -3, 17), steps=steps); pg.wait_for_timeout(60); pg.mouse.up(); settle(pg); assert pos()[0] > 12, (steps, pos())
+        a = at(pos()[0] + 3, pos()[1] - 3, 17); pg.mouse.move(*a); pg.mouse.down(); pg.mouse.move(a[0] - 6, a[1]); pg.mouse.move(*at(-42, -3, 17), steps=steps); pg.wait_for_timeout(60); pg.mouse.up(); settle(pg); assert pos()[0] > 12, (steps, pos())  # 也不能越到對面
 
 
 def flow_lastpick(u):
