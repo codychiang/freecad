@@ -1,5 +1,6 @@
 import { h, ic, toast, $, fmt } from './ui.js';
 import { S, apiJson } from './store.js';
+import { sketchLiveGuide, sketchHelpModal } from './guides.js';
 
 const TOOLS = [['select', '選取／拖曳', 'V'], ['line', '連續線', 'L'], ['rect', '矩形', 'R'], ['crect', '中心矩形', ''], ['circle', '圓', 'C'], ['arc', '三點弧', 'A'], ['slot', '長圓孔', ''], ['polygon', '正多邊形', ''], ['corner', '草圖圓角', 'F'], ['dim', '尺寸', 'D']];
 const CONS = [['horizontal', 'horiz', '水平', 'H'], ['vertical', 'vert', '垂直', 'I'], ['coincident', 'coin', '重合', ''], ['parallel', 'para', '平行', ''], ['perpendicular', 'perp', '互相垂直', ''], ['equal', 'equal', '等長／等徑', 'E'], ['tangent', 'tangent', '相切', 'T'], ['concentric', 'conc', '同心', ''], ['midpoint', 'mid', '中點', ''], ['point_on', 'on', '點在線上', ''], ['fix', 'fix', '固定', '']];
@@ -28,9 +29,10 @@ export class Sketcher {
     for (const [id, i, label, key] of CONS) bar.append(this.cb[id] = h('button', { class: 't', title: `約束：${label}${key ? `（${key}）` : ''}`, 'aria-label': label, onclick: () => this.constrain(id) }, ic(i)));
     bar.append(h('span', { class: 'sep' }), this.auxB = h('button', { class: 't', title: '切換輔助線（X）', onclick: () => this.aux() }, ic('aux')), this.gridB = h('button', { class: 't on', title: '鎖定格點（G）', onclick: () => this.toggleGrid() }, ic('gridi')),
       h('button', { class: 't', title: '復原（Ctrl+Z）', onclick: () => this.doUndo() }, ic('undo')), h('button', { class: 't', title: '重做（Ctrl+Y）', onclick: () => this.doRedo() }, ic('redo')), h('button', { class: 't', title: '縮放至全部', onclick: () => this.fit() }, ic('fit')),
+      h('button', { class: 't', title: '2D 草圖使用指南', onclick: () => sketchHelpModal() }, ic('help'), '指南'),
       h('span', { class: 'sp' }), h('button', { class: 'btn sm', onclick: () => this.cancel() }, '取消'), h('button', { class: 'btn sm pri', style: { marginLeft: '6px' }, onclick: () => this.finish() }, ic('check'), '完成草圖'));
     const cv = this.cv = h('canvas', { tabIndex: 0, 'aria-label': `草圖：${name}` });
-    this.wrap = h('div', { id: 'sk-wrap' }, cv, this.infoEl = h('div', { id: 'sk-info' }));
+    this.wrap = h('div', { id: 'sk-wrap' }, cv, this.guideEl = h('div', { id: 'sk-guide' }), this.infoEl = h('div', { id: 'sk-info' }));
     this.root.replaceChildren(bar, this.wrap);
     cv.addEventListener('pointerdown', e => this.down(e)); cv.addEventListener('pointermove', e => this.move(e)); cv.addEventListener('pointerup', e => this.up(e));
     cv.addEventListener('dblclick', e => this.dbl(e)); cv.addEventListener('contextmenu', e => e.preventDefault());
@@ -275,6 +277,7 @@ export class Sketcher {
   stat() {
     const o = this.open_().length, i = this.info, n = this.sk.entities.length, H = { select: '點選多個圖元後套用約束；拖曳可調整形狀；雙擊尺寸可修改', line: '點擊放置端點，Esc 或雙擊結束', rect: '點擊兩個對角', crect: '點擊中心，再點角點', circle: '點擊圓心，再決定半徑', arc: '點擊起點、終點、弧上一點', slot: '點擊兩端圓心，再決定寬度', polygon: '點擊中心，再點頂點', corner: '點選兩直線的交點', dim: '點選線、圓，或依序點選兩個點' }[this.tool];
     this.infoEl.innerHTML = n ? `${i.ok === false ? '<b class="bad">約束衝突</b>' : i.dof === 0 ? '<b class="ok">完全約束</b>' : `自由度 ${i.dof ?? '–'}`}　${o ? `<b class="bad">${o} 個開放端點</b>` : '<b class="ok">輪廓封閉</b>'}　${H}` : H;
+    if (this.guideEl) this.guideEl.textContent = sketchLiveGuide(this.tool, this.sel, this.sk.entities);
   }
   path(e) {
     const g = this.g, P = this.sk.points; g.beginPath();

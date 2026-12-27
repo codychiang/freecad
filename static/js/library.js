@@ -2,6 +2,7 @@ import { h, ic, modal, toast, fmt } from './ui.js';
 import { apiJson } from './store.js';
 import { T, getMesh, material, makeEnv, lights } from './viewport.js';
 import { OrbitControls } from '../vendor/three/OrbitControls.js';
+import { partGuide } from './wizards.js';
 
 let cat = null, last = { cat: '全部', id: null };
 export const catalog = async () => cat ||= await apiJson('library');
@@ -19,7 +20,7 @@ export function partFields(spec, values, onchange) {
   });
 }
 
-export async function openLibrary({ params, onInsert }) {
+export async function openLibrary({ params, onInsert, onWizard }) {
   try { await catalog(); } catch (e) { toast(e.message, 'err'); return; }
   let q = '', spec = null, vals = {}, seq = 0, ok = false;
   const cats = h('div', { class: 'cats' }), grid = h('div', { class: 'grid' }), pv = h('div', { class: 'pv' }), cap = h('span'), form = h('div', { class: 'form' });
@@ -44,7 +45,15 @@ export async function openLibrary({ params, onInsert }) {
   function pick(s) {
     spec = s; last.id = s.id; vals = partDefaults(s); grid.querySelectorAll('.card').forEach(c => c.classList.toggle('on', c.dataset.id === s.id)); fill(); preview(true);
   }
-  function fill() { form.replaceChildren(h('div', { class: 'sec' }, spec.name, h('div', { class: 'note', style: { fontWeight: 400 } }, [spec.std, spec.cat].filter(Boolean).join('，'))), ...partFields(spec, vals, (k, v) => { vals[k] = v; showErr(); preview(false); })); if (!spec.params.length) form.append(h('p', { class: 'note' }, '固定尺寸，無可調參數。')); }
+  function fill() {
+    const g = partGuide(spec);
+    const tipBox = h('div', { class: 'wiz-tip' },
+      h('div', {}, h('div', {}, '💡 ' + g.tip), g.catTip && h('div', { style: { marginTop: '4px', opacity: 0.82 } }, g.catTip)),
+      g.wizard && onWizard && h('button', { class: 'btn sm', onclick: () => { m.close(); onWizard(g.wizard); } }, ic('spark'), '開啟精靈'),
+    );
+    form.replaceChildren(h('div', { class: 'sec' }, spec.name, h('div', { class: 'note', style: { fontWeight: 400 } }, [spec.std, spec.cat].filter(Boolean).join('，'))), tipBox, ...partFields(spec, vals, (k, v) => { vals[k] = v; showErr(); preview(false); }));
+    if (!spec.params.length) form.append(h('p', { class: 'note' }, '固定尺寸，無可調參數。'));
+  }
   function draw() {
     const all = cat.parts.filter(p => !q || q.split(/\s+/).every(w => `${p.name} ${p.std} ${p.tags} ${p.cat} ${p.id} ${p.params.flatMap(x => x.options || []).join(' ')}`.toLowerCase().includes(w)));
     cats.replaceChildren(...['全部', ...cat.categories].map(c => h('button', { class: c === last.cat ? 'on' : '', onclick: () => { last.cat = c; draw(); } }, c, h('span', {}, String(c === '全部' ? all.length : all.filter(p => p.cat === c).length)))));

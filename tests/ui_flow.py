@@ -84,7 +84,8 @@ def flow_sketch_tools(u):
 
 def flow_library(u):
     """搜尋零件、改規格、加入、貼附、陣列、群組、布林"""
-    pg = u.pg; u.tool("方塊"); settle(pg); u.fit(); pg.keyboard.press("p"); pg.wait_for_selector(".dlg.lib .card"); pg.wait_for_timeout(800); assert pg.locator(".card").count() == 103; u.shot("library")
+    from easycad import library
+    pg = u.pg; u.tool("方塊"); settle(pg); u.fit(); pg.keyboard.press("p"); pg.wait_for_selector(".dlg.lib .card"); pg.wait_for_timeout(800); assert pg.locator(".card").count() == len(library.PARTS); u.shot("library")
     pg.fill(".search input", "ISO 4762"); assert pg.locator(".card").count() == 1; pg.click(".card"); pg.select_option(".lib select >> nth=0", "M6"); pg.wait_for_timeout(900); assert "10" in pg.inner_text(".pv span"); pg.click(".lib footer button"); settle(pg)
     assert pg.locator(".row").count() == 2; pg.keyboard.press("Escape"); pg.evaluate("document.activeElement.blur()")
     pg.click(".row:has-text('內六角')"); u.tool("貼附"); settle(pg); u.world(12, 9, 20); settle(pg); pos = pg.evaluate("EasyCAD.S.doc.nodes[1].pos"); assert near(pos[2], 20) and near(pos[0], 0), pos

@@ -101,7 +101,7 @@ export class Assembly {
     const sel = (label, opts, val, fn) => h('label', { class: 'ln' }, h('span', {}, label), h('select', { 'aria-label': label, onchange: e => fn(e.target.value) }, opts.map(([v, l]) => h('option', { value: v, selected: v === val }, l))));
     if (this.mode === 'explode') {
       this.slider = h('input', { type: 'range', min: 0, max: 1, step: 0.005, value: String(this.amt), 'aria-label': '分開程度', oninput: e => { cancelAnimationFrame(this.raf); this.amt = +e.target.value; this.apply(this.amt); } });
-      b.replaceChildren(h('label', { class: 'ln' }, h('span', {}, '分開程度'), this.slider), sel('方向', [['auto', '自動'], ['x', 'X 軸'], ['y', 'Y 軸'], ['z', 'Z 軸']], this.axis, v => { this.axis = v; cancelAnimationFrame(this.raf); this.compute(); this.amt = 1; this.apply(1); this.slider.value = 1; this.vp.fit(); })); return;
+      b.replaceChildren(h('label', { class: 'ln' }, h('span', {}, '分開程度'), this.slider), sel('方向', [['auto', '自動'], ['x', 'X 軸'], ['y', 'Y 軸'], ['z', 'Z 軸']], this.axis, v => { this.axis = v; cancelAnimationFrame(this.raf); this.compute(); this.amt = 1; this.apply(1); this.slider.value = 1; this.vp.fit(); }), h('p', { class: 'note', style: { margin: '4px 0 0' } }, '💡 依組裝遮擋順序拉開，螺絲自動沿軸向抽出。')); return;
     }
     const r = this.res, bed = sel('列印床', BEDS.map(q => [String(q[0]), `${q[0]} × ${q[1]}${q[2] ? `（${q[2]}）` : ''}`]), String(this.bed[0]), v => { this.bed = BEDS.find(q => String(q[0]) === v).slice(0, 2); try { localStorage.setItem('bed', JSON.stringify(this.bed)); } catch { /* 僅本次有效 */ } this.fit = true; this.cb.refresh(); });
     if (!r || r.error) { b.replaceChildren(bed, h('p', { class: 'note' }, r?.error || '排版中…')); return; }
