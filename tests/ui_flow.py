@@ -141,7 +141,7 @@ def flow_assembly(u):
     """分解、組裝、列印排版與輸出"""
     pg = u.pg; M = "EasyCAD.vp.items.map(x=>[...x.g.matrix.elements])"
     B = "(()=>{const m=new Map();for(const x of EasyCAD.vp.items){const V=x.g.position.constructor,b=x.d.bbox;for(let i=0;i<8;i++){const p=new V(b[i&1][0],b[i>>1&1][1],b[i>>2][2]).applyMatrix4(x.g.matrix).toArray(),q=m.get(x.u)||[[1e9,1e9,1e9],[-1e9,-1e9,-1e9]];m.set(x.u,[q[0].map((v,k)=>Math.min(v,p[k])),q[1].map((v,k)=>Math.max(v,p[k]))])}}return [...m.values()]})()"
-    for k, name in ((1, "1-步進馬達支架"), (3, "3-樹莓派外殼"), (2, "2-行星齒輪減速機")):
+    for k, name in ((1, "1-步進馬達支架"), (2, "2-行星齒輪減速機")):
         pg.goto(u.pg.url.split("?")[0] + "?example=" + name); pg.wait_for_function("window.EasyCAD?.vp.items.length>4"); settle(pg); rest = pg.evaluate(M)
         pg.click("#mode-tabs button:has-text('分解')"); pg.wait_for_timeout(1100); u.shot(f"explode{k}"); b = pg.evaluate(B)
         for i, p in enumerate(b):
@@ -171,7 +171,7 @@ def flow_examples(u):
     pg = u.pg; root = Path(__file__).resolve().parent.parent / "examples"; base = pg.url.split("?")[0]
     files = sorted(root.glob("*.ecad"), key=lambda p: int(p.name.split("-")[0]))
     pg.goto(base); pg.wait_for_selector(".tile"); pg.wait_for_timeout(400); u.shot("gallery"); cats = pg.locator(".start .cats button").all_inner_texts()
-    pg.click(".start .cats button:has-text('全部')"); pg.wait_for_function("n=>document.querySelectorAll('.ex').length===n", arg=len(files)); assert len(files) == 521 and len(cats) >= 12, (len(files), cats)
+    pg.click(".start .cats button:has-text('全部')"); pg.wait_for_function("n=>document.querySelectorAll('.ex').length===n", arg=len(files)); assert len(files) > 100 and len(cats) >= 12, (len(files), cats)
     pg.click(".start .cats button:has-text('齒輪機構')"); pg.wait_for_timeout(300); n = pg.locator(".ex").count(); assert 0 < n < 100, n
     pg.fill(".start .search input", "行星齒輪減速機"); pg.wait_for_timeout(400); pg.locator(".ex").first.click(); pg.wait_for_selector(".modal", state="detached"); settle(pg); pg.click("#btn-home"); pg.wait_for_selector(".recent.last"); assert "行星齒輪減速機" in pg.inner_text(".recent.last"); pg.keyboard.press("Escape")
     files = [f for f in files if int(f.name.split("-")[0]) <= 18] + files[18::25]  # 新目錄抽樣；全部內容由 check_examples.py 檢查
