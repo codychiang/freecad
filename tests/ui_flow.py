@@ -430,6 +430,17 @@ def flow_partdrag(u):
     fresh("b"); a = at(70, 0, 10); drag(a, at(30, 0, 10)); q = pos(); assert not (q[1][0] < 39.9 and q[1][2] < 19.9), q  # 不會插進底板
 
 
+def flow_startup(u):
+    """開機預選「我的專案」，新的排前面；沒有專案就從選類別開始"""
+    pg = u.pg; J = pg.evaluate; base = pg.url.split("?")[0]; on = lambda: pg.inner_text(".start .cats button.on"); put = lambda n: J("([n,d])=>fetch('api/projects/'+encodeURIComponent(n),{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({...d,name:n})}).then(r=>r.ok)", [n, THREE])
+    for q in J("fetch('api/projects').then(r=>r.json()).then(d=>d.projects.map(p=>p.name))"): J("n=>fetch('api/projects/'+encodeURIComponent(n),{method:'DELETE'})", q)  # 測試用的暫存資料夾
+    pg.goto(base); pg.wait_for_selector(".start .tile"); assert "選擇類別" in on()
+    assert put("甲") ; pg.wait_for_timeout(1100); assert put("乙"); pg.goto(base); pg.wait_for_selector(".start .rc"); u.shot("startup"); assert "我的專案" in on() and not pg.locator(".tile").count(), on()
+    names = pg.locator(".start .rc b").all_inner_texts(); assert names == ["乙", "甲"], names; assert "我的專案" in pg.locator(".start .cats button").first.inner_text()
+    pg.click(".start .cats button:has-text('選擇類別')"); pg.wait_for_selector(".tile"); pg.click(".start .cats button:has-text('我的專案')"); pg.click(".rc:has-text('甲') button"); pg.wait_for_selector(".modal", state="detached"); settle(pg); assert J("EasyCAD.S.doc.name") == "甲"
+    pg.click("#btn-home"); pg.wait_for_selector(".tile"); assert "選擇類別" in on()
+
+
 def flow_lastpick(u):
     """沒選零件就按移動或旋轉：用上一次選的；沒有上一次就用最後一個顯示的；按鈕、按住拖曳、G／R 都一樣"""
     pg = u.pg; J = pg.evaluate; sel = lambda: J("EasyCAD.S.sel.map(s=>s.id)"); blur = lambda: J("document.activeElement.blur()"); T3 = [dict(n, id=n["id"] + "9", glue=None) for n in THREE["nodes"]]
