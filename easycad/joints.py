@@ -625,8 +625,157 @@ def turn_to(u, v):
     return np.eye(3) + K + K @ K / (1 + c)
 
 
+# ---------- 自動選面 ----------
+SIDES = {"上": (0, 0, 1), "下": (0, 0, -1), "左": (-1, 0, 0), "右": (1, 0, 0), "前": (0, -1, 0), "後": (0, 1, 0)}
+FITS = -.5, 1.2  # 孔徑減軸徑，在這個範圍內才算相配
+
+
+def _planes(its):
+    return [(q.k, f) for q in its for f in q.feat[1]]
+
+
+def _rounds(its):
+    """整圈的圓柱；圓角之類的局部圓弧不算孔或軸"""
+    return [(q.k, c) for q in its for c in q.feat[0] if c["area"] > math.pi * c["r"] * np.linalg.norm(c["b"] - c["a"])]
+
+
+def _side(flat, d, least):
+    """朝方向 d 的最外側平面；同方向裡面積太小的不算。least 為方向的最低相符程度"""
+    s = [(k, f) for k, f in flat if f["n"] @ d > least]
+    if not s:
+        return None
+    top = max(f["n"] @ d for _, f in s)
+    s = [(k, f) for k, f in s if f["n"] @ d > top - 1e-4]
+    big = max(f["area"] for _, f in s)
+    return max((q for q in s if q[1]["area"] >= big * .04), key=lambda q: (round(float(q[1]["c"] @ q[1]["n"]), 3), q[1]["area"]))
+
+
+def _as(i, q):
+    return {"id": i, "k": q[0], "kind": "face", "i": q[1]["i"]}
+
+
+def _match(rods, holes, line=None):
+    """直徑最相配的一孔一軸；line 為目標軸向"""
+    best = None
+    for x in rods:
+        for y in holes:
+            c = 2 * (y[1]["r"] - x[1]["r"])
+            if not FITS[0] <= c <= FITS[1]:
+                continue
+            cost = round(abs(c - .2), 1), round(1 - abs(float(x[1]["d"] @ y[1]["d"])), 3), -float(np.linalg.norm(x[1]["b"] - x[1]["a"]))
+            if best is None or cost < best[0]:
+                best = cost, x, y
+    return best and best[1:]
+
+
+def choose(P, a, b):
+    """依 b 被點到的面，決定 a 用哪一面；a 可另外指定 side（SIDES 之一）"""
+    its = items(P)
+    A, B = ([q for q in its if q.root == i["id"]] for i in (a, b))
+    if not A or not B:
+        raise FeatureError("只有實體零件才能接合")
+    fa, na = _planes(A), P.name(a["id"])
+    s = P.ev.parts(b["id"])
+    if b["k"] >= len(s):
+        raise FeatureError("模型已變更，請重新選取")
+    s = s[b["k"]]
+    f, M = frame((s[1].faces() if b["kind"] == "face" else s[1].edges())[b["i"]]), assembly.mat(s[2])
+    p, d = M[:3, :3] @ f["p"] + M[:3, 3], M[:3, :3] @ f["d"]
+    if f["t"] == "plane":
+        if a.get("side"):
+            q = _side(fa, np.array(SIDES[a["side"]], float), .7)
+            if not q:
+                raise FeatureError(f"「{na}」的{a['side']}面沒有平面，請改選其他面")
+        else:
+            q = _side(fa, -d, -2)
+        if not q:
+            raise FeatureError(f"「{na}」沒有平面可以貼合，請改點孔或軸")
+        return _as(a["id"], q)
+    same = [(k, c) for k, c in _rounds(B) if k == b["k"] and abs(c["r"] - f["r"]) < .02 and abs(c["d"] @ d) > .9998 and np.linalg.norm(np.cross(p - c["p"], c["d"])) < .02]
+    ra, got = _rounds(A), None
+    for x in same:  # 孔口的圓邊可能同時屬於孔與外圓，兩種都試
+        t = _match([q for q in ra if q[1]["out"]], [x]) if not x[1]["out"] else (_match([x], [q for q in ra if not q[1]["out"]]) or [None])[::-1]
+        got = got or t and t[0]
+    if not got:
+        kind = "孔或軸" if not same else "孔" if same[0][1]["out"] else "軸"
+        raise FeatureError(f"「{na}」沒有能配直徑 {2 * f['r']:g} mm 的{kind}。可改點平面，或關閉「自動選面」自己點")
+    return _as(a["id"], got)
+
+
+def options(P, a, b):
+    """兩件都沒有指定面時，依合理程度列出可以試的組合"""
+    its = items(P)
+    A, B = ([q for q in its if q.root == i["id"]] for i in (a, b))
+    if not A or not B:
+        raise FeatureError("只有實體零件才能接合")
+    out = []
+    for x in _rounds(A):
+        for y in _rounds(B):
+            if x[1]["out"] == y[1]["out"]:
+                continue
+            rod, hole = (x[1], y[1]) if x[1]["out"] else (y[1], x[1])
+            c, w = 2 * (hole["r"] - rod["r"]), rod["p"] - hole["p"]
+            if FITS[0] <= c <= FITS[1]:
+                off = float(np.linalg.norm(w - hole["d"] * (w @ hole["d"]))) if abs(rod["d"] @ hole["d"]) > .9998 else 1e3
+                out.append(((c < -.05, off > .5, -round(rod["r"], 1), round(abs(c - .2), 1), off), x, y))  # 已經對齊的、直徑大的優先
+    fa, fb, flat = _planes(A), _planes(B), []
+    for y in {id(q[1]): q for _, f in fb if (q := _side(fb, f["n"], .9998))}.values():
+        if not (x := _side(fa, -y[1]["n"], .9998)):
+            continue
+        f, g = x[1], y[1]
+        s, k = float((g["c"] - f["c"]) @ g["n"]), int(np.argmax(np.abs(g["n"])))
+        over = (np.delete(np.minimum(f["hi"], g["hi"]) - np.maximum(f["lo"], g["lo"]), k) > .2).all()
+        flat.append(((s > TOUCH, not over, round(abs(s), 3), -min(f["area"], g["area"])), x, y))
+    out, flat = (sorted(q, key=lambda q: q[0]) for q in (out, flat))
+    size = lambda q: (round(q[1][1]["r"], 2), round(q[2][1]["r"], 2))
+    out, flat = [q for i, q in enumerate(out) if sum(size(o) == size(q) for o in out[:i]) < 2][:4], flat[:3]  # 同尺寸的孔最多試兩個
+    if out or flat:
+        return [(_as(a["id"], x), _as(b["id"], y)) for _, x, y in out + flat]
+    if not fa or not fb:
+        raise FeatureError("這兩件沒有相配的孔軸，也沒有平面可以貼合")
+    mid = np.mean([(q.lo + q.hi) / 2 for q in A], axis=0)
+    y = max(fb, key=lambda q: ((mid - q[1]["c"]) @ q[1]["n"], q[1]["area"]))
+    return [(_as(a["id"], _side(fa, -y[1]["n"], -2)), _as(b["id"], y))]
+
+
+def best_pair(doc, a, b):
+    """逐一試裝，取第一組不會互相穿入的；都會穿入時取重疊最少的"""
+    P, best, t = Planner(doc, None, {}), None, time.time()
+    P.scan()
+    for x, y in options(P, a, b):
+        try:
+            m = mate(doc, x, y)["m"]
+        except FeatureError:
+            continue
+        P = Planner(doc, None, {})
+        P.apply(a["id"], np.array(m).reshape(4, 4).T)
+        P.eval()
+        its = items(P)
+        v = 0.0
+        for p in its:
+            for q in its:
+                if p.root == a["id"] and q.root == b["id"] and (w := volume(p, q)) > (.2 * min(p.vol, q.vol) if {p.cat, q.cat} & THREAD else .5):
+                    v += w
+        if best is None or v < best[0]:
+            best = v, x, y
+        if not v or time.time() - t > 5:
+            break
+    if not best:
+        raise FeatureError("這兩件找不到適合的接合方式，請改用點選")
+    return best[1:]
+
+
+def apart(doc, ids):
+    """兩個零件是否完全沒有碰到"""
+    P = Planner(doc, None, {})
+    P.eval()
+    its = items(P)
+    A, B = ([q for q in its if q.root == i] for i in ids)
+    return bool(A and B) and all((np.maximum(x.lo, y.lo) - np.minimum(x.hi, y.hi) > TOUCH).any() or distance(x, y) > TOUCH for x in A for y in B)
+
+
 def mate(doc, a, b, opts=None):
-    """讓零件 a 移過去和 b 接合。a、b = {id, k, kind, i}（點選的面或邊）。回傳 {m: 世界變換, joint, text}"""
+    """讓零件 a 移過去和 b 接合。a、b = {id, k, kind, i}（點選的面或邊），只給 {id} 時自動選面。回傳 {m: 世界變換, joint, text, a, b, sides}"""
     o, P = opts or {}, Planner(doc, None, {})
     if a["id"] == b["id"]:
         raise FeatureError("請點選另一個零件")
@@ -644,12 +793,24 @@ def mate(doc, a, b, opts=None):
             return False
         s = P.ev.parts(q["id"])[q["k"]][1].faces()[q["i"]]
         return s.geom_type.name not in ("PLANE", "CYLINDER") or s.geom_type.name == "CYLINDER" and all(abs(s.radius - g.bore / 2) > .05 for g in gs) and any(s.radius > g.m * (g.z - 3) / 2 for g in gs)
-    if tooth(a) and tooth(b):
+    auto = "i" not in a
+    if auto and "i" not in b and P.of(a["id"]) and P.of(b["id"]):
         r = automate.snap(doc, a["id"], Ma, 15, only=b["id"])
+        teeth = bool(r["m"])
+    else:
+        teeth = (bool(P.of(a["id"])) if auto else tooth(a)) and "i" in b and tooth(b)
+        r = automate.snap(doc, a["id"], Ma, 15, only=b["id"]) if teeth else None
+    if teeth:
         if not r["m"]:
             raise FeatureError(r.get("warn") or "這兩顆齒輪無法咬合：軸向要相同、模數要一致")
         D = np.array(r["m"]).reshape(4, 4).T @ np.linalg.inv(Ma)
         return {"m": D.T.ravel().tolist(), "text": r["text"], "motion": r.get("motion"), "kind": "mesh", "replaces": prior, "joint": link(P, "mesh", a["id"], b["id"], D @ Ma, Mb)}
+    if auto:
+        if "i" not in b:
+            q, b = best_pair(doc, {"id": a["id"]}, b)
+            a = {**q, **a}
+        if a.get("side") or "i" not in a:
+            a = {**a, **choose(P, a, b)}
     ra, fa = _ref(P, a)
     rb, fb = _ref(P, b)
     pa, da = Ma[:3, :3] @ fa["p"] + Ma[:3, 3], Ma[:3, :3] @ fa["d"]
@@ -658,8 +819,11 @@ def mate(doc, a, b, opts=None):
         raise FeatureError("平面要對平面、孔或軸要對孔或軸，請重新點選")
     D = np.eye(4)
     refs = [[ra, rb]]
-    old = [j for j in doc.get("joints") or [] if {j["a"], j["b"]} == {a["id"], b["id"]} and j["kind"] == "face"]
+    old = [j for j in doc.get("joints") or [] if {j["a"], j["b"]} == {a["id"], b["id"]} and j["kind"] == "face" and not a.get("side")]
+    sides = {}
     if fa["t"] == "plane":
+        flat = _planes([q for q in items(P) if q.root == a["id"]])
+        sides = {n: {"k": q[0], "i": q[1]["i"]} for n, d in SIDES.items() if (q := _side(flat, np.array(d, float), .7))}
         to = db if o.get("flip") else -db
         if old and abs(da @ db) > .9998:  # 已有一個面接合時不再翻動零件，改成對齊或貼合
             to = da
@@ -726,7 +890,7 @@ def mate(doc, a, b, opts=None):
                     D[:3, 3] += s
                     text += "並插到底" if s is not None else ""
         D[:3, 3] += db * gap
-    return {"m": D.T.ravel().tolist(), "text": text + (f"，間距 {gap:g} mm" if gap else ""), "kind": kind, "center": mid, "replaces": prior, "joint": link(P, kind, a["id"], b["id"], D @ Ma, Mb, refs)}
+    return {"m": D.T.ravel().tolist(), "text": text + (f"，間距 {gap:g} mm" if gap else ""), "kind": kind, "center": mid, "sides": sides, "a": {k: a[k] for k in ("id", "k", "kind", "i")}, "replaces": prior, "joint": link(P, kind, a["id"], b["id"], D @ Ma, Mb, refs)}
 
 
 def _dir(P, i, ref):

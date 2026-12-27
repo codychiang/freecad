@@ -16,16 +16,19 @@ const keep = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } cat
 // ---------- 黏合：glue 相同的頂層物件一起移動 ----------
 export const mates = id => { const g = node(id)?.glue; return g ? roots().filter(n => n.glue === g && n.type !== 'sketch').map(n => n.id) : [id]; };
 export const withMates = ids => [...new Set(ids.flatMap(mates))];
-export function glue(ids) {
+/** tight(a, b)：兩件沒有碰到時，通知上提供「貼緊」 */
+export async function glue(ids, tight) {
   ids = withMates(ids.filter(i => node(i) && node(i).type !== 'sketch' && !consumed().has(i)));
   if (ids.length < 2) { toast('請先按住 Ctrl 選取兩個以上的零件，再按「黏合」'); return; }
-  const g = 'g' + Math.random().toString(36).slice(2, 8); commit(() => ids.forEach(i => { node(i).glue = g; })); toast(`已把 ${ids.length} 件黏在一起，移動任一件會一起動`, 'ok');
+  const g = 'g' + Math.random().toString(36).slice(2, 8); commit(() => ids.forEach(i => { node(i).glue = g; }));
+  const doc = S.doc, far = tight && ids.length === 2 && await apiJson('joints/apart', { doc: { params: doc.params, nodes: doc.nodes }, ids }).then(r => r.apart, () => false);
+  toast(`已把 ${ids.length} 件黏在一起，移動任一件會一起動${far ? '。這兩件目前沒有碰到' : ''}`, 'ok', far ? { label: '貼緊', run: () => S.doc === doc && ids.every(node) && tight(...ids) } : undefined);
 }
 export function unglue(ids) {
   const all = withMates(ids).filter(i => node(i).glue); if (!all.length) return;
   commit(() => { all.forEach(i => { delete node(i).glue; }); }); toast(`已解除 ${all.length} 件的黏合`, 'ok');
 }
-export const glueToggle = ids => { ids = ids.filter(i => !consumed().has(i)); const g = new Set(ids.map(i => node(i)?.glue)); if (ids.length && g.size === 1 && [...g][0]) unglue(ids); else glue(ids); };
+export const glueToggle = (ids, tight) => { ids = ids.filter(i => !consumed().has(i)); const g = new Set(ids.map(i => node(i)?.glue)); if (ids.length && g.size === 1 && [...g][0]) unglue(ids); else glue(ids, tight); };
 
 /** 運動軸心跟著零件移動；轉到其他主軸時一併換軸 */
 function moveMotion(m, D) {

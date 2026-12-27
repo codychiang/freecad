@@ -74,7 +74,7 @@ export function menu(anchor, items) {
   };
   for (const it of items) {
     if (!it) { m.append(h('hr')); continue; }
-    m.append(h('button', { role: 'menuitem', disabled: !!it.disabled, onclick: () => { close(); it.run(); } }, it.icon && ic(it.icon), it.label, it.key && h('kbd', {}, it.key)));
+    m.append(h('button', { role: 'menuitem', disabled: !!it.disabled, onclick: () => { close(); it.run(); }, ...(it.over && { onpointerenter: it.over, onfocus: it.over }) }, it.icon && ic(it.icon), it.label, it.key && h('kbd', {}, it.key)));
   }
   document.body.append(m);
   const r = anchor.getBoundingClientRect ? anchor.getBoundingClientRect() : { left: anchor.x, bottom: anchor.y, top: anchor.y };

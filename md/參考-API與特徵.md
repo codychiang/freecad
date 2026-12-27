@@ -18,6 +18,7 @@
 | POST | `/api/joints/stop` | `joints_stop` |  |  |
 | POST | `/api/joints/fix` | `joints_fix` | `body: dict` |  |
 | POST | `/api/joints/mate` | `joints_mate` | `body: dict` |  |
+| POST | `/api/joints/apart` | `joints_apart` | `body: dict` |  |
 | POST | `/api/joints/solve` | `joints_solve` | `body: dict` |  |
 | POST | `/api/print` | `print_layout` | `body: dict` | 列印排版：各零件在列印床上的位置與外購清單。 |
 | GET | `/api/progress` | `progress` |  | 目前計算到哪一步；不取鎖，計算中也能回應。 |

@@ -1190,7 +1190,7 @@ def features(h, shape):
     f = _FEAT.hit(h)
     if f is None:
         cyl, flat = {}, []
-        for q in shape.faces():
+        for i, q in enumerate(shape.faces()):
             k = q.geom_type.name
             if k == "CYLINDER":
                 ax = q.axis_of_rotation
@@ -1207,11 +1207,12 @@ def features(h, shape):
                     c = cyl[key]
                     ws = [(v - c["p"]) @ c["d"] for v in (a, b, c["a"], c["b"])]
                     c["a"], c["b"] = c["p"] + c["d"] * min(ws), c["p"] + c["d"] * max(ws)
+                    c["area"] += q.area
                 else:
-                    cyl[key] = {"p": p, "d": d, "r": q.radius, "out": out, "a": a, "b": b}
+                    cyl[key] = {"p": p, "d": d, "r": q.radius, "out": out, "a": a, "b": b, "i": i, "area": q.area}
             elif k == "PLANE" and q.area > 4:
                 b = q.bounding_box()
-                flat.append({"n": np.array([*q.normal_at()]), "c": np.array([*q.center()]), "area": q.area, "lo": np.array([*b.min]), "hi": np.array([*b.max])})
+                flat.append({"i": i, "n": np.array([*q.normal_at()]), "c": np.array([*q.center()]), "area": q.area, "lo": np.array([*b.min]), "hi": np.array([*b.max])})
         flat.sort(key=lambda q: -q["area"])
         _FEAT.put(h, f := (sorted(cyl.values(), key=lambda q: -np.linalg.norm(q["b"] - q["a"]) * q["r"])[:40], flat[:40]))
     return f

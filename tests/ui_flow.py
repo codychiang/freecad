@@ -166,6 +166,41 @@ def flow_rolldrag(u):
             z = J(P, [20, -15, 20]); pg.mouse.move(*z); pg.mouse.wheel(0, -200); pg.wait_for_timeout(100); y = J(P, [20, -15, 20]); assert math.dist(z, y) < 6 and abs(deg() - a) < .01, (ortho, a, z, y)
 
 
+PLATES = {"name": "x", "nodes": [{"id": i, "type": "box", "name": n, "p": {"l": l, "w": w, "h": h}, "in": [], "pos": p, "rot": [0, 0, 0]} for i, n, l, w, h, p in (("a", "底板", 60, 50, 20, [0, 0, 0]), ("b", "小塊", 20, 20, 10, [70, 0, 0]))]}
+
+
+def flow_autoface(u):
+    """接合自動選面：點兩下、換貼合面、只選兩件、黏合後貼緊；都不動視角"""
+    pg = u.pg; J = pg.evaluate; pos = lambda: J("EasyCAD.S.doc.nodes[1].pos"); cam = lambda: J("[...EasyCAD.vp.cam.matrixWorld.elements,...EasyCAD.vp.orbit.target.toArray()].map(v=>+v.toFixed(6))"); blur = lambda: J("document.activeElement.blur()")
+    def fresh(): J("()=>localStorage.removeItem('autoFace')"); J("d=>EasyCAD.load(d)", PLATES); settle(pg); u.fit(); return cam()
+    bar = lambda t: pg.locator(f"#hint .sides button:text-is('{t}')")
+    c = fresh(); pg.keyboard.press("j"); u.world(70, 0, 10); assert "會移過去" in pg.inner_text("#hint"); u.shot("af-pick"); u.world(8, -10, 20); bar("自動").wait_for(); settle(pg); assert pos()[2] == 20 and cam() == c, pos(); u.shot("af-done")
+    bar("右").hover(); pg.wait_for_timeout(80); assert J("!!EasyCAD.vp.hovered && !EasyCAD.vp.hovered.material.depthTest"); bar("右").click(); pg.wait_for_function("EasyCAD.S.doc.nodes[1].pos[2]===30"); settle(pg); u.shot("af-side")
+    bar("點到的面").click(); pg.wait_for_function("Math.abs(EasyCAD.S.doc.nodes[1].rot[0])===180||Math.abs(EasyCAD.S.doc.nodes[1].rot[1])===180"); bar("自動").click(); pg.wait_for_function("EasyCAD.S.doc.nodes[1].pos[2]===20&&!EasyCAD.S.doc.nodes[1].rot.some(v=>v)"); settle(pg); assert len(J("EasyCAD.S.doc.joints")) == 1 and cam() == c
+    pg.click("#hint button:text-is('完成')"); blur(); pg.keyboard.press("Control+z"); settle(pg); assert pos() == [70, 0, 0] and not J("EasyCAD.S.doc.joints?.length"), pos()
+    c = fresh(); J("EasyCAD.select([{id:'b'},{id:'a'}])"); pg.keyboard.press("j"); pg.wait_for_function("EasyCAD.S.doc.nodes[1].pos[0]===40"); assert pos() == [40, 0, 0] and cam() == c
+    c = fresh(); J("EasyCAD.select([{id:'b'},{id:'a'}])"); u.tool("黏合"); pg.click(".toast button:has-text('貼緊')"); pg.wait_for_function("EasyCAD.S.doc.nodes[1].pos[0]===40"); settle(pg); assert J("EasyCAD.S.doc.nodes[0].pos") == [0, 0, 0] and J("EasyCAD.S.doc.nodes[0].glue===EasyCAD.S.doc.nodes[1].glue")
+    fresh(); J("EasyCAD.select([])"); pg.keyboard.press("j"); pg.uncheck("#hint label:has-text('自動選面') input"); u.world(70, 0, 10); u.world(0, -10, 20); bar("自動").wait_for(); settle(pg); assert 180 in [abs(v) for v in J("EasyCAD.S.doc.nodes[1].rot")], J("EasyCAD.S.doc.nodes[1].rot")
+    pg.click("#hint button:text-is('再接一組')"); assert not pg.is_checked("#hint label:has-text('自動選面') input"); pg.check("#hint label:has-text('自動選面') input"); pg.keyboard.press("Escape")
+
+
+def flow_through(u):
+    """Tab 與右鍵選被擋住的面；移開重設、剖面切掉的選不到"""
+    pg = u.pg; J = pg.evaluate; J("d=>EasyCAD.load(d)", PLATES); settle(pg); u.fit(); st = lambda: pg.inner_text("#st-main")
+    N = "(()=>{const d=EasyCAD.vp.deep;if(!d)return null;const q=d.list[d.n];return [q.item.id,...q.item.d.faces[q.i].d.map(v=>Math.round(v)+0)]})()"
+    P = "p=>{const v=new EasyCAD.vp.proxy.position.constructor(...p).project(EasyCAD.vp.cam),r=document.querySelector('#view canvas').getBoundingClientRect();return [r.left+(v.x+1)/2*r.width,r.top+(1-v.y)/2*r.height]}"
+    at = J(P, [0, 0, 0])  # 底面中心，從等角看不到
+    pg.mouse.move(700, 850); pg.keyboard.press("j"); pg.mouse.move(*at); pg.wait_for_timeout(100); assert J(N) is None
+    pg.keyboard.press("Tab"); assert J(N) == ["a", 0, 0, -1], J(N); assert "第 2 / 2" in st(); pg.wait_for_timeout(100); u.shot("through"); pg.keyboard.press("Tab"); f = J(N); assert f[1:] != [0, 0, -1]
+    pg.keyboard.press("Shift+Tab"); assert J(N) == ["a", 0, 0, -1]; pg.mouse.move(at[0] + 2, at[1]); pg.wait_for_timeout(60); assert J(N) == ["a", 0, 0, -1]; pg.mouse.move(at[0] + 12, at[1]); pg.wait_for_timeout(60); assert J(N) is None
+    J("EasyCAD.select([])"); pg.keyboard.press("Escape"); J("EasyCAD.select([{id:'b'}])"); u.tool("貼附"); pg.mouse.move(*at); pg.keyboard.press("Tab"); J("EasyCAD.vp.setItems(EasyCAD.vp.items.map(({d,g,mesh,line,cap,...x})=>x))"); assert J(N) == ["a", 0, 0, -1]; pg.mouse.click(*at); settle(pg); n = J("EasyCAD.S.doc.nodes[1]"); assert abs(n["pos"][2]) < 1e-6 and 180 in [abs(v) for v in n["rot"]], n  # 貼到底面，朝下長
+    J("d=>EasyCAD.load(d)", PLATES); settle(pg); u.fit(); pg.keyboard.press("j"); u.world(70, 0, 10); at = J(P, [0, 0, 0]); pg.mouse.click(*at, button="right"); pg.locator(".menu button:has-text('底板：下面')").hover(); pg.wait_for_timeout(80); assert J("!!EasyCAD.vp.hovered"); u.shot("through-menu")
+    pg.locator(".menu button:has-text('底板：下面')").click(); pg.locator("#hint .sides").wait_for(); settle(pg); assert J("EasyCAD.S.doc.nodes[1].pos[2]") == -10, J("EasyCAD.S.doc.nodes[1].pos")
+    pg.click("#hint button:text-is('完成')"); J("d=>EasyCAD.load(d)", PLATES); settle(pg); u.fit(); pg.keyboard.press("j"); at = J(P, [0, 0, 0])
+    n = J("a=>{const v=EasyCAD.vp,e={clientX:a[0],clientY:a[1]},V=v.proxy.position.constructor,q=v.through(e);const all=q.length;v.clip={distanceToPoint:p=>p.z-10};const cut=v.through(e).length;v.clip=null;return [all,cut]}", at); assert n[0] == 2 and n[1] == 1, n
+    pg.keyboard.press("Escape"); pg.keyboard.press("m"); pg.mouse.move(*at); pg.keyboard.press("Tab"); assert J(N) == ["a", 0, 0, -1]; pg.mouse.click(*at); assert "面積 3,000" in pg.inner_text("#hint") or "面積 3000" in pg.inner_text("#hint"), pg.inner_text("#hint")
+
+
 def flow_motion(u):
     """範例播放、暫停、拖曳角度、關閉歸位；自行設定旋轉"""
     pg = u.pg; pg.goto(pg.url.split("?")[0] + "?example=2-行星齒輪減速機"); pg.wait_for_function("window.EasyCAD?.vp.items.length>7"); settle(pg)

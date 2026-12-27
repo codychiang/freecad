@@ -93,11 +93,12 @@ export class Viewport {
     g.addEventListener('change', () => this.draw());
     new ResizeObserver(() => this.resize()).observe(el);
     let down = null;
-    const c = r.domElement;
+    const c = r.domElement; o.addEventListener('change', () => { this.deep = null; });
+    c.addEventListener('pointermove', e => { this.last = e; }); c.addEventListener('pointerleave', () => { this.last = this.deep = null; });
     c.addEventListener('pointerdown', e => { c.focus({ preventScroll: true }); down = [e.clientX, e.clientY, e.button]; this.justDragged = false; });
     c.addEventListener('pointerup', e => {
       if (!down || this.justDragged || e.button !== 0 || down[2] !== 0 || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 4) return;
-      this.cb.click?.(this.hit(e), e);
+      const q = this.hit(e); this.deep = null; this.cb.click?.(q, e);
     });
     c.addEventListener('dblclick', e => this.cb.dbl?.(this.hit(e), e));
     c.addEventListener('contextmenu', e => { e.preventDefault(); if (down && Math.hypot(e.clientX - down[0], e.clientY - down[1]) < 4) this.cb.context?.(this.hit(e), e); });
@@ -172,7 +173,11 @@ export class Viewport {
     });
     this.root.updateMatrixWorld(true);
     const b = this.box(); this.radius = b.isEmpty() ? 50 : b.getSize(new T.Vector3()).length() / 2;
-    this.hover(null); this.style(); return true;
+    if (this.deep) { // 只是重新整理畫面時，保留 Tab 選到的面
+      const L = this.deep.list.map(q => { const x = this.items.find(i => i.id === q.item.id && i.k === q.item.k && i.h === q.item.h && i.m.equals(q.item.m)); return x && { ...q, item: x }; });
+      if (L.every(Boolean)) this.deep.list = L; else this.deep = null;
+    }
+    this.hover(null); if (this.deep) this.hover(this.deep.list[this.deep.n]); this.style(); return true;
   }
   style() {
     this.grid.material.uniforms.col.value.set(document.documentElement.dataset.theme === 'light' ? '#a3adba' : '#8b95a3');
@@ -248,8 +253,33 @@ export class Viewport {
     const r = this.renderer.domElement.getBoundingClientRect(), rc = new T.Raycaster();
     rc.setFromCamera(new T.Vector2((e.clientX - r.left) / r.width * 2 - 1, -(e.clientY - r.top) / r.height * 2 + 1), this.cam); return rc;
   }
-  /** 回傳 {item, kind:'face'|'edge', i, point} */
+  /** 游標下的面或邊；按 Tab 換到後面的面時，停在原地都算那一面 */
   hit(e) {
+    if (this.deep && Math.hypot(e.clientX - this.deep.x, e.clientY - this.deep.y) <= 4) return this.deep.list[this.deep.n];
+    this.deep = null; return this.front(e);
+  }
+  /** 游標下由近到遠的所有面（含背面與被擋住的），或所有邊 */
+  through(e) {
+    const rc = this.ray(e), want = this.pick?.kind, only = this.pick?.id, first = this.front(e), out = first ? [first] : [], seen = new Set(), key = h => `${h.item.id}/${h.item.k}/${h.kind}/${h.i}`;
+    const its = this.items.filter(x => (!only || x.id === only) && (!x.ghost || only)), ok = h => !this.clip || this.clip.distanceToPoint(h.point) >= -1e-6; let hs;
+    if (want === 'edge') { rc.params.Line.threshold = this.pxSize() * 9; hs = rc.intersectObjects(its.filter(x => x.line?.visible).map(x => x.line), false).filter(ok).map(h => { const it = h.object.userData.item; return { item: it, kind: 'edge', i: find(it.d.edges, h.index / 2, 'segs'), point: h.point }; }); }
+    else {
+      const ms = its.filter(x => x.mesh?.visible).map(x => x.mesh), was = ms.map(m => m.material.side); ms.forEach(m => { m.material.side = T.DoubleSide; });
+      hs = rc.intersectObjects(ms, false).filter(ok).map(h => { const it = h.object.userData.item, i = find(it.d.faces, h.faceIndex * 3, 'n'), p = it.g.worldToLocal(h.point.clone()); return { item: it, kind: 'face', i, point: h.point, hole: it.d.faces[i].t === 'CYLINDER' && h.face.normal.dot(p.sub(new T.Vector3(...it.d.faces[i].c))) < 0 }; });
+      ms.forEach((m, i) => { m.material.side = was[i]; });
+    }
+    if (first) { const same = hs.find(h => key(h) === key(first)); if (same) first.hole = same.hole; seen.add(key(first)); }
+    for (const h of hs) if (!seen.has(key(h))) { seen.add(key(h)); out.push(h); }
+    return out;
+  }
+  /** 換成游標下的下一個面；回傳 [第幾個, 共幾個] */
+  cycle(step) {
+    const e = this.last; if (!e) return null;
+    if (!this.deep) { const list = this.through(e); if (!list.length) return null; this.deep = { x: e.clientX, y: e.clientY, list, n: 0 }; }
+    const d = this.deep; d.n = (d.n + step + d.list.length) % d.list.length; this.hover(d.list[d.n], true); return [d.n + 1, d.list.length];
+  }
+  /** 回傳 {item, kind:'face'|'edge', i, point} */
+  front(e) {
     const rc = this.ray(e), want = this.pick?.kind, only = this.pick?.id;
     const its = this.items.filter(x => !only || x.id === only), ok = h => !this.clip || this.clip.distanceToPoint(h.point) >= -1e-6;
     const fh = rc.intersectObjects(its.filter(x => x.mesh?.visible && (!x.ghost || only)).map(x => x.mesh), false).find(ok);
@@ -290,10 +320,10 @@ export class Viewport {
     }
     this.draw();
   }
-  hover(h) {
-    const k = h ? h.item.id + h.item.h + h.kind + h.i : ''; if (k === this.hoverKey) return; this.hoverKey = k;
+  hover(h, thru = !!this.deep) {
+    const k = h ? h.item.id + h.item.h + h.kind + h.i + thru : ''; if (k === this.hoverKey) return; this.hoverKey = k;
     if (this.hovered) { this.scene.remove(this.hovered); this.hovered.material?.dispose?.(); this.hovered = null; }
-    if (h && h.item.kind !== 'sketch') { this.hovered = this.subMesh(h.item, h.kind, h.i, 0x6fb6ff, 0.32, 3); this.scene.add(this.hovered); }
+    if (h && h.item.kind !== 'sketch') { this.hovered = this.subMesh(h.item, h.kind, h.i, 0x6fb6ff, thru ? 0.6 : 0.32, 3); if (thru) { this.hovered.material.depthTest = false; this.hovered.renderOrder = 8; } this.scene.add(this.hovered); }
     this.renderer.domElement.style.cursor = h ? 'pointer' : ''; this.cb.hover?.(h); this.draw();
   }
   setGizmo(mode, matrix, ids) {

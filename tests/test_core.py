@@ -509,6 +509,33 @@ def test_joints_mate():
     e["nodes"][2]["pos"] = [0, 30, 0]; assert near(jpos(jput(e, joints.solve(e, ["板"])), "S")[1], 30)
 
 
+def test_joints_auto():
+    """自動選面：六個方向、孔軸、齒輪、只給兩件、指定方向與沒有可用面"""
+    from easycad import automate, joints
+    A = box("A", 60, 50, 40); X = lambda n: {"id": n}; two = lambda *n: {"params": [], "nodes": list(n)}
+    clean = lambda e: not [q for q in joints.check(e, (256, 256))["items"] if q["st"] == "hit"]
+    d = two(A, box("B", 10, 14, 5, (90, 30, 70)))
+    for v in [(0, 0, 1), (0, 0, -1), (1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0)]:
+        hi = pick(d, "A", lambda f: np.allclose([*f.normal_at()], v, atol=1e-6)); r = joints.mate(d, X("B"), hi); m = np.array(r["m"]).reshape(4, 4).T
+        assert np.allclose(m[:3, :3], np.eye(3), atol=1e-6) and clean(jmate(d, X("B"), hi)) and len(r["sides"]) == 6, v
+        full = joints.mate(d, r["a"], hi); assert np.allclose(full["m"], r["m"]) and full["text"] == r["text"], v  # 與自己點同一面相同
+        near_ = joints.check(jmate(d, X("B"), hi), (256, 256))["items"]; assert ("ok", "face") in [(q["st"], q["kind"]) for q in near_], (v, near_)
+    top = pick(d, "A", side(1)); d["nodes"][1]["rot"] = [30, 0, 0]; e = jmate(d, X("B"), top); assert np.allclose(e["nodes"][1]["rot"], 0, atol=1e-6) and near(jpos(e, "B")[2], 40)
+    d["nodes"][1]["rot"] = [0, 0, 0]; e = jmate(d, {"id": "B", "side": "右"}, top); assert near(jpos(e, "B")[2], 45) and clean(e)  # 右面朝下，寬 10 的一半
+    d = two(*holed(8.2, 20), box("b2", 30, 30, 10, (80, 0, 0)), N("c2", "cylinder", {"d": 5.2, "h": 30}, pos=[74, 0, -5]), N("c3", "cylinder", {"d": 8.2, "h": 30}, pos=[86, 0, -5]), N("多孔", "cut", ins=["b2", "c2", "c3"]), {**shaft(8, 40, (0, 70, 5)), "rot": [0, 90, 0]})
+    e = jmate(d, X("S"), pick(d, "板", tube)); assert near(jpos(e, "S")[0], 0) and near(jpos(e, "S")[1], 0) and clean(e)
+    e = jmate(d, X("S"), X("多孔")); assert near(jpos(e, "S")[0], 86) and clean(e)
+    e = jmate(d, X("多孔"), {**pick(d, "S", tube)}); assert clean(e) and ("ok", "coax") in [(q["st"], q["kind"]) for q in joints.check(e, (256, 256))["items"]]
+    for a, b in (("板", tube), ("S", lambda f: tube(f) and near(f.radius, 2.6))):
+        try: jmate(d, X("S" if a == "S" else "多孔"), pick(d, "多孔" if a == "S" else "板", b)); assert False, a
+        except joints.FeatureError as x: assert "沒有能配" in str(x)
+    d = two(A, N("O", "sphere", {"d": 20}, pos=[90, 0, 0]))
+    try: jmate(d, X("O"), pick(d, "A", side(1))); assert False
+    except joints.FeatureError as x: assert "沒有平面" in str(x)
+    d = two(gear("A", (0, 0, 0), 16), gear("B", (51, 0, 0), 32)); r = joints.mate(d, X("B"), X("A")); assert r["kind"] == "mesh"
+    d = two(A, box("B", 10, 14, 5, (50, 5, 10))); assert joints.apart(d, ["A", "B"]); e = jmate(d, X("B"), X("A")); assert np.allclose(jpos(e, "B"), [35, 5, 10], atol=1e-6) and not joints.apart(e, ["A", "B"])
+
+
 def test_joints_solve():
     """自動組裝後移動齒輪：軸件、底座孔與底板跟著；矛盾的接合要回報"""
     from easycad import automate, joints

@@ -25,7 +25,8 @@ const mat4 = a => new T.Matrix4().fromArray(a);
 const vp = new Viewport($('#view'), {
   click: (hit, e) => onClick(hit, e),
   dbl: hit => { if (!hit || session) return; const n = node(hit.item.id); if (n?.type === 'sketch') editSketch(n.id); else if (n?.type === 'group') selectChild(n, hit); },
-  context: (hit, e) => { if (hit && !selIds().includes(hit.item.id)) select([{ id: hit.item.id }]); nodeMenu({ x: e.clientX, y: e.clientY }); },
+  context: (hit, e) => {
+    if (session || measuring) { throughMenu(e); return; } if (hit && !selIds().includes(hit.item.id)) select([{ id: hit.item.id }]); nodeMenu({ x: e.clientX, y: e.clientY }); },
   hover: hit => { $('#st-main').textContent = hit ? describe(hit) : idle(); },
   gizmoEnd: p => gizmoEnd(p),
   gizmoMove: p => { const n = one(); if (gz === 'translate' && n && !consumed().has(n.id)) adjust.dragging(n.id, p.matrixWorld); },
@@ -71,7 +72,7 @@ async function refreshView() {
   $('#empty').replaceChildren(...(S.doc.nodes.length ? [] : [h('div', {}, h('h3', {}, '從哪裡開始？'), h('p', {}, '放一個基本體、開啟精靈一步步建立機構，或在平面上畫草圖再擠出。240 種標準零件與 54 項精靈工具隨時可用。'), h('div', { class: 'acts' }, h('button', { class: 'btn pri', onclick: () => wiz.openWizardHub(wizCtx) }, ic('spark'), '精靈工具'), h('button', { class: 'btn', onclick: () => gd.startTour(guideCtx) }, ic('help'), '互動導覽'), h('button', { class: 'btn', onclick: () => cmd.sketch() }, ic('sketch'), '畫草圖'), h('button', { class: 'btn', onclick: () => cmd.box() }, ic('box'), '方塊'), h('button', { class: 'btn', onclick: () => cmd.library() }, ic('part'), '零件庫')))]));
 }
 function mark() {
-  if (session) { vp.highlight(session.marks.filter(Boolean).map(m => { const it = vp.items.find(x => x.id === m.id && x.k === m.k); return it && { id: m.id, only: true, sub: { kind: m.kind || session.kind, i: m.i, h: it.h } }; }).filter(Boolean)); return; }
+  if (session) { vp.highlight(session.marks.filter(Boolean).map(m => { const it = vp.items.find(x => x.id === m.id && x.k === m.k); return it && m.whole ? { id: m.id } : it && { id: m.id, only: true, sub: { kind: m.kind || session.kind, i: m.i, h: it.h } }; }).filter(Boolean)); return; }
   if (measuring) { vp.highlight(measuring.picks.map(p => ({ id: p.item.id, only: true, sub: { kind: p.kind, i: p.i, h: p.item.h } }))); return; }
   const top = [...new Set(selIds().map(rootOf))]; vp.related = asm.mode === 'asm' ? relatedOf(top) : []; vp.highlight(S.sel); selChip(top);
 }
@@ -104,9 +105,18 @@ function startSession(o) {
   toAsm(); endSession(true); setGz(null); stopMeasure(); session = { marks: [], ...o }; vp.pick = { kind: o.kind, id: o.only };
   hint(); rebuild(0);
 }
+/** 列出游標下前後重疊的面，不必轉視角 */
+function throughMenu(e) {
+  const at = vp.pick, list = vp.through(e); if (!list.length) return;
+  const name = q => {
+    const f = infoOf(q); if (q.kind !== 'face') return descInfo(q.kind, f); if (f.t === 'CYLINDER') return `${q.hole ? '孔' : '圓柱面'} Ø${fmt(f.r * 2, 2)}`; if (f.t !== 'PLANE') return NAMES[f.t] || '曲面';
+    const d = new T.Vector3(...f.d).transformDirection(q.item.g.matrixWorld).toArray(), i = d.findIndex(v => Math.abs(v) > 0.99); return i < 0 ? '斜面' : [['左面', '右面'], ['前面', '後面'], ['下面', '上面']][i][+(d[i] > 0)];
+  };
+  menu({ x: e.clientX, y: e.clientY }, list.map(q => ({ label: `${node(q.item.id)?.name ?? ''}：${name(q)}`, over: () => vp.hover(q, true), run: () => { vp.hover(null); if (vp.pick === at && (session || measuring)) onClick(q, e); } })));
+}
 function hint() {
   const el = $('#hint'); if (!session) { el.replaceChildren(); return; }
-  el.replaceChildren(h('span', {}, session.hint + (session.multi ? `（已選 ${session.marks.filter(Boolean).length}）` : '')), ...(session.extra || []), h('button', { class: 'btn sm' + (session.multi ? ' pri' : ''), onclick: () => endSession() }, session.multi ? '完成' : '取消'));
+  el.replaceChildren(h('span', {}, session.hint + (session.multi ? `（已選 ${session.marks.filter(Boolean).length}）` : '')), h('span', { class: 'thru' }, 'Tab 或右鍵：選被擋住的面'), ...(session.extra || []), h('button', { class: 'btn sm' + (session.multi ? ' pri' : ''), onclick: () => endSession() }, session.multi ? '完成' : '取消'));
 }
 function endSession(silent) { if (!session) return; const d = session.done; session = null; vp.pick = null; hint(); if (!silent) rebuild(0); d?.(); renderProps(); }
 const makeRef = hit => apiJson('ref', { doc: doc4(), id: hit.item.id, k: hit.item.k, kind: hit.kind, i: hit.i });
@@ -190,7 +200,7 @@ const cmd = {
   section() { const b = $('#section-box'); b.hidden = !b.hidden; if (!b.hidden && !b.children.length) buildSection(); applySection(); syncTools(); },
   attach() { const n = one(); if (!n || n.type === 'sketch' || consumed().has(n.id)) { toast('請先選取要移動的頂層零件，再點「貼附」'); return; } startSession({ kind: 'any', hint: `將「${n.name}」貼附到：點「平面」可貼平對齊，點「圓孔邊緣」可自動同心對齊！`, onPick: hit => { const t = infoOf(hit).t; if (hit.item.id === n.id) return toast('請點選其他物件'); if (t !== 'PLANE' && t !== 'CIRCLE') return toast('請點選平面或圓形邊'); const a = attachTo({ info: infoOf(hit), m: hit.item.m, kind: hit.kind }); endSession(true); const M = new T.Matrix4().compose(new T.Vector3(...a.pos), new T.Quaternion().setFromEuler(new T.Euler(...a.rot.map(v => v * Math.PI / 180), 'XYZ')), new T.Vector3(1, 1, 1)); adjust.drop(n.id, M, false); } }); vp.pick = {}; },
   join: () => { checks.join(); }, check: () => checks.toggle(),
-  auto: () => autoAssemble(), glue: () => glueToggle(selIds()),
+  auto: () => autoAssemble(), glue: () => glueToggle(selIds(), (a, b) => checks.mate({ id: a }, { id: b }, null, false)),
   import: () => $('#file-import').click(), move: () => setGz(gz === 'translate' ? null : 'translate'), rotate: () => setGz(gz === 'rotate' ? null : 'rotate'),
 };
 const r3 = v => { const r = Math.round(v * 1e4) / 1e4; return Object.is(r, -0) ? 0 : r; };
@@ -231,7 +241,7 @@ async function measurePick(hit) {
 const adjust = new Adjust({ vp, placeOf, renderProps: () => renderProps(), gizmo: () => asm.mode === 'asm' && !session && gz, one, gizmoRefresh: () => updateGizmo(), box: h('div') }); $('#dock').append(adjust.box);
 const autoAssemble = () => { if (!roots().some(n => n.type !== 'sketch')) { toast('請先放入齒輪等零件，再按「自動組裝」'); return; } toAsm(); endSession(true); stopMeasure(); setGz(null); autoDialog(selIds().map(rootOf).filter((v, i, a) => a.indexOf(v) === i), { vp, play: () => mo.playing || mo.toggle() }); };
 checks = new Joints({ vp, adjust, bed: () => asm.bed.slice(0, 2), hint: $('#hint'), sync: () => syncTools(), hidden: () => asm.mode !== 'asm' || !$('#motion-box').hidden && (mo.playing || mo.t > 0) || !!session || !!measuring || sk.active || !!grab?.on,
-  start: o => { select([]); startSession({ kind: 'any', ...o }); vp.pick = {}; }, stop: () => endSession(true), step: (m, t) => { if (!session) return; session.marks = [m]; session.hint = t; hint(); mark(); } });
+  start: o => { select([]); startSession({ kind: 'any', ...o }); vp.pick = {}; }, stop: () => endSession(true), step: (m, t) => { if (!session) return; session.marks = m ? [m] : []; session.hint = t; hint(); mark(); } });
 $('#stage').insertBefore(checks.layer, $('#cube-wrap')); $('#dock').append(checks.panel); $('#stage').append(h('div', { id: 'sel-chip', role: 'status' }));
 grab = new Grab({ vp, adjust, hint: $('#hint'), ids: () => [...new Set(selIds().filter(i => node(i)?.type !== 'sketch').map(rootOf))], pick: id => select([{ id }]), before: () => { toAsm(); endSession(true); stopMeasure(); checks.closeBar?.(); vp.setGizmo(null); }, moving: v => { $('#stage').classList.toggle('grabbing', v); checks.place(); if (v) $('#sel-chip').replaceChildren(); }, after: () => { updateGizmo(); mark(); checks.place(); } });
 const sec = { ax: 'y', t: 0.5, flip: false };
@@ -839,7 +849,7 @@ async function aiDlg(tab = 'gen') {
 }
 
 function help(tab = 'all') {
-  const K = { 'Ctrl+S / O / N': '儲存、開啟、新增', 'Ctrl+Z / Y': '復原、重做', 'Ctrl+點選': '複選物件、面或邊', 空白鍵: '播放或暫停運動', G: '移動：滑鼠直接帶著零件走', R: '旋轉：滑鼠直接轉動零件', 'G / R 之後': 'X、Y、Z 鎖定軸向，數字輸入距離或角度，左鍵確定，右鍵取消', J: '接合兩個零件', C: '組裝檢查', M: '量測', K: '畫草圖', E: '擠出', P: '零件庫', F: '縮放至全部', '1 / 2 / 3 / 0': '前視、右視、上視、等角', '[ / ]': '視角平面旋轉 15°（加 Shift 轉 90°）', H: '顯示或隱藏', 'Ctrl+K': '指令搜尋', 'Ctrl+C / X / V': '複製、剪下、貼上（可跨專案）', 'Ctrl+D': '原地複製一份', F2: '重新命名', Del: '刪除', '↑ / ↓': '數值欄微調（Shift ×10、Alt ×0.1）' };
+  const K = { 'Ctrl+S / O / N': '儲存、開啟、新增', 'Ctrl+Z / Y': '復原、重做', 'Ctrl+點選': '複選物件、面或邊', 空白鍵: '播放或暫停運動', G: '移動：滑鼠直接帶著零件走', R: '旋轉：滑鼠直接轉動零件', 'G / R 之後': 'X、Y、Z 鎖定軸向，數字輸入距離或角度，左鍵確定，右鍵取消', J: '接合兩個零件', C: '組裝檢查', M: '量測', K: '畫草圖', E: '擠出', P: '零件庫', F: '縮放至全部', '1 / 2 / 3 / 0': '前視、右視、上視、等角', '選面時按 Tab': '換到被擋住的面（Shift+Tab 往回），右鍵可從清單挑', '[ / ]': '視角平面旋轉 15°（加 Shift 轉 90°）', H: '顯示或隱藏', 'Ctrl+K': '指令搜尋', 'Ctrl+C / X / V': '複製、剪下、貼上（可跨專案）', 'Ctrl+D': '原地複製一份', F2: '重新命名', Del: '刪除', '↑ / ↓': '數值欄微調（Shift ×10、Alt ×0.1）' };
   const allGuide = [
     ['1. 基本體與 2D 草圖建模', [
       '基本體：直接從工具列放置方塊、圓柱，或點「更多」建立圓管、圓錐、球、圓環、稜柱、楔形與立體文字。',
@@ -865,7 +875,8 @@ function help(tab = 'all') {
       '隱藏、鎖定與隔離：點眼睛一鍵隱藏整層（同步影響 3D 與列印），點鎖頭鎖定該層防止誤點，右鍵圖層可「只顯示此圖層（隔離）」或「選取此圖層物件」。',
     ]],
     ['6. 接合、檢查、量測與剖面', [
-      '接合（J）：先點要移過去的零件，再點另一個零件上要貼合的面、孔或軸，會自動裝好；可再調翻面、置中與間距。記住接合後，移動或改尺寸時另一件會跟著動。',
+      '接合（J）：先點要移過去的零件（點哪裡都可以），再點另一個零件上要貼合的面、孔或軸，會自動選面裝好；可再換貼合面、翻面、置中與間距。先選好兩件再按 J 就不用點面。記住接合後，移動或改尺寸時另一件會跟著動。',
+      '選被擋住的面：任何選面操作中，滑鼠停在零件上按 Tab 依序換到後面的面（Shift+Tab 往回），或按右鍵從清單挑，不必轉視角。',
       '組裝檢查（C）：零件停下後自動標記，綠色為已接合、黃色差一點、紅色互相穿入、橘色超出列印床。點標記或清單上的「修正」可直接處理。',
       '移動與旋轉（G／R）：按下後移動滑鼠就能擺放，左鍵確定、右鍵取消；也可以按住「移動」「旋轉」按鈕直接拖。右上角方塊可按住拖曳轉視角。',
       '平面旋轉視角：點右上角方塊的面會轉到正對，再點一次就轉 90°；也可以拖曳外圈，或按 [ ]（15°）、Shift+[ ]（90°）。點角度數字轉正。只改變看的方向，不會動到零件。',
@@ -1020,6 +1031,7 @@ function setTheme(t) { document.documentElement.dataset.theme = t; try { localSt
 
 addEventListener('keydown', e => {
   if (document.querySelector('.modal') || document.querySelector('.menu')) return; if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k' && !sk.active) { e.preventDefault(); openPalette(); return; } if (sk.active) { if (sk.key(e)) e.preventDefault(); return; }
+  if (e.key === 'Tab' && (session || measuring) && vp.last && !e.ctrlKey && !e.altKey) { e.preventDefault(); const r = vp.cycle(e.shiftKey ? -1 : 1); if (r) $('#st-main').textContent = `第 ${r[0]} / ${r[1]} 個：${describe(vp.deep.list[vp.deep.n])}`; return; }
   const typing = e.target.matches?.('input:not([type=checkbox]):not([type=range]),textarea,select'), k = e.key.toLowerCase(), c = e.ctrlKey || e.metaKey, go = f => { e.preventDefault(); f(); };
   if (c && k === 's') return go(() => { document.activeElement?.blur?.(); save(e.shiftKey); }); if (c && k === 'o') return go(startDlg); if (c && k === 'n') return go(newDoc); if (typing) { if (k === 'escape') e.target.blur(); return; }
   if (c && k === 'z') return go(e.shiftKey ? doRedo : doUndo); if (c && k === 'y') return go(doRedo); if (c && k === 'd') return go(duplicate); if (c && k === 'c' && S.sel.length && !String(getSelection())) return go(() => adv.copy(selIds(), subtree)); if (c && k === 'x' && S.sel.length) return go(() => { const ids = selIds(); if (adv.copy(ids, subtree)) remove(ids.filter(i => !consumed().has(i)), true); }); if (c && k === 'v') return go(adv.paste); if (c && k === 'a') return go(() => select(roots().map(n => ({ id: n.id })))); if (c || e.altKey) return;

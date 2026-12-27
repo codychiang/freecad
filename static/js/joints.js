@@ -126,32 +126,44 @@ export class Joints {
   }
 
   // ---------- 點兩下接合 ----------
-  join() {
-    let a = null; const need = roots().filter(n => n.type !== 'sketch').length < 2; if (need) { toast('需要兩個以上的零件才能接合'); return; }
-    this.start({ hint: '【接合 1/2】點選要移動的零件上的平面、孔、軸或齒面', onPick: hit => {
+  /** 剛好選了兩件就直接接合；click 為真時一律改用點選 */
+  join(click) {
+    const two = [...new Set(S.sel.map(s => rootOf(s.id)))].filter(i => node(i) && node(i).type !== 'sketch'); if (!click && two.length === 2) { this.mate({ id: two[0] }, { id: two[1] }); return; }
+    let a = null, auto = load('autoFace', true); const T1 = () => auto ? '【接合 1/2】點選要移動的零件，點哪裡都可以' : '【接合 1/2】點選要移動的零件上的平面、孔、軸或齒面', need = roots().filter(n => n.type !== 'sketch').length < 2; if (need) { toast('需要兩個以上的零件才能接合'); return; }
+    const sw = h('label', { class: 'chk', title: '由程式決定要移動的零件用哪一面，不必轉視角去找' }, h('input', { type: 'checkbox', checked: auto, onchange: e => { auto = e.target.checked; keep('autoFace', auto); this.step(a && { ...a, whole: auto }, a ? T2() : T1()); } }), '自動選面'), T2 = () => `【接合 2/2】「${node(a.id).name}」會移過去。再點另一個零件上要貼合的位置`;
+    this.start({ hint: T1(), extra: [sw], onPick: hit => {
       const q = { id: hit.item.id, k: hit.item.k, kind: hit.kind, i: hit.i, at: hit.point.toArray() }; if (hit.item.kind === 'sketch') return;
-      if (!a) { a = q; this.step({ ...q }, `【接合 2/2】「${node(q.id).name}」會移過去。再點另一個零件上要貼合的位置`); return; }
-      if (q.id === a.id) { a = q; this.step({ ...q }, `已改選。再點另一個零件上要貼合的位置`); return; }
-      this.stop(); this.mate(a, q);
+      if (!a) { a = q; this.step({ ...q, whole: auto }, T2()); return; }
+      if (q.id === a.id) { a = q; this.step({ ...q, whole: auto }, `已改選。再點另一個零件上要貼合的位置`); return; }
+      this.stop(); if (auto) this.mate({ id: a.id }, q, a); else this.mate(a, q, a);
     } });
   }
-  async mate(a, b) {
+  /** a、b 只給 {id} 時由後端自動選面；picked 為使用者實際點到的面 */
+  async mate(a, b, picked, again1 = true) {
+    const auto = { id: a.id };
     const base = JSON.stringify(S.doc.nodes), js = JSON.stringify(pruned(S.doc)), locs = this.adjust.locs(), o = { flip: false, center: null, gap: 0 }; let first = true, remember = load('rememberJoint', true), my, last = null, busy = false, again = false, doc = S.doc;
     const go = async () => {
       if (busy) { again = true; return; } busy = true;
       try {
         const r = await apiJson('joints/mate', { doc: { ...sendDoc(), nodes: JSON.parse(base), joints: JSON.parse(js) }, a, b, opts: o }); if (S.doc !== doc || !first && my !== this.rev) { close(); return; }
-        last = r; (first ? commit : amend)(d => {
+        r.used = a; last = r; (first ? commit : amend)(d => {
           d.nodes = JSON.parse(base); this.adjust.shift(this.adjust.ids(a.id).filter(i => i === a.id || !this.adjust.ids(a.id).includes(b.id)).map(i => [i, mat(r.m)]), locs); if (r.motion) this.adjust.setMotion(a.id, r.motion);
           d.joints = JSON.parse(js).filter(j => !(r.replaces || []).includes(j.id)); if (remember) d.joints.push(r.joint); if (!d.joints.length) delete d.joints;
         });
         this.prev = null; first = false; my = this.rev; bar(r); select([{ id: a.id }]);
-      } catch (e) { toast(e.message, 'err'); if (first) this.join(); }
+      } catch (e) { toast(e.message, 'err'); if (first) { if (again1) this.join(true); } else if (last) { a = last.used; bar(last); } }
       busy = false; if (again) { again = false; go(); }
     };
     const close = () => { if (this.bar?.isConnected) this.hint.replaceChildren(); this.bar = null; };
     const chk = (l, v, fn) => h('label', { class: 'chk' }, h('input', { type: 'checkbox', checked: v, onchange: e => { fn(e.target.checked); go(); } }), l);
-    const bar = r => { this.bar = h('span', { class: 'mate' }, h('b', {}, r.text), r.kind !== 'mesh' && h('button', { class: 'btn sm', onclick: () => { o.flip = !o.flip; go(); } }, '翻面'), r.kind === 'face' && chk('置中', r.center, v => { o.center = v || null; if (!v) delete b.at; }), r.kind !== 'mesh' && h('label', { class: 'gap' }, '間距', h('input', { type: 'number', step: 0.1, value: String(o.gap), 'aria-label': '間距 mm', onchange: e => { o.gap = +e.target.value || 0; go(); } }), 'mm'), chk('記住接合', remember, v => { remember = v; keep('rememberJoint', v); })); this.hint.replaceChildren(this.bar, h('button', { class: 'btn sm', onclick: () => { close(); this.join(); } }, '再接一組'), h('button', { class: 'btn sm pri', onclick: close }, '完成')); };
+    // 換貼合面：方向以零件移動前的擺法為準
+    const show = f => { const x = f && this.vp.items.find(q => q.id === a.id && q.k === f.k); this.vp.hover(x ? { item: x, kind: 'face', i: f.i } : null, true); };
+    const sides = r => {
+      const use = q => { a = q; go(); }, on = f => f && f.k === r.a.k && f.i === r.a.i, b1 = (t, q, f, cur, tip) => h('button', { class: 'btn sm' + (cur ? ' on' : ''), title: tip, 'aria-pressed': String(!!cur), onclick: () => use(q), onpointerenter: () => show(f), onpointerleave: () => show(null) }, t);
+      const mine = picked?.kind === 'face' && this.vp.items.find(q => q.id === a.id && q.k === picked.k)?.d.faces[picked.i]?.t === 'PLANE';
+      return r.kind === 'face' && h('span', { class: 'sides', role: 'group', 'aria-label': '貼合面' }, h('span', { class: 'nl' }, `「${node(a.id).name}」的貼合面`), b1('自動', auto, null, a.i === undefined && !a.side, '由程式選面向對方的那一面'), ['上', '下', '左', '右', '前', '後'].filter(t => r.sides[t]).map(t => b1(t, { id: a.id, side: t }, r.sides[t], on(r.sides[t]), `改用${t}面（以移動前的擺法為準）`)), mine && b1('點到的面', picked, picked, a === picked, '改用第一次點到的那一面'));
+    };
+    const bar = r => { show(null); this.bar = h('span', { class: 'mate' }, h('b', {}, r.text), r.kind !== 'mesh' && h('button', { class: 'btn sm', onclick: () => { o.flip = !o.flip; go(); } }, '翻面'), r.kind === 'face' && chk('置中', r.center, v => { o.center = v || null; if (!v) delete b.at; }), r.kind !== 'mesh' && h('label', { class: 'gap' }, '間距', h('input', { type: 'number', step: 0.1, value: String(o.gap), 'aria-label': '間距 mm', onchange: e => { o.gap = +e.target.value || 0; go(); } }), 'mm'), chk('記住接合', remember, v => { remember = v; keep('rememberJoint', v); }), sides(r)); this.hint.replaceChildren(this.bar, h('button', { class: 'btn sm', onclick: () => { close(); this.join(true); } }, '再接一組'), h('button', { class: 'btn sm pri', onclick: close }, '完成')); };
     this.closeBar = close; go();
   }
 }
