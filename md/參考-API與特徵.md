@@ -11,6 +11,9 @@
 | GET | `/api/info` | `info` |  |  |
 | POST | `/api/rebuild` | `rebuild` | `body: dict` |  |
 | POST | `/api/interference` | `interference` | `body: dict` | 顯示中的零件兩兩是否重疊（組裝狀態）。 |
+| POST | `/api/automate` | `automate_plan` | `body: dict` | 自動組裝建議：只計算，不存檔。 |
+| POST | `/api/automate/stop` | `automate_stop` |  |  |
+| POST | `/api/snap` | `automate_snap` | `body: dict` | 拖曳中的物件附近可吸附的位置。 |
 | POST | `/api/print` | `print_layout` | `body: dict` | 列印排版：各零件在列印床上的位置與外購清單。 |
 | GET | `/api/progress` | `progress` |  | 目前計算到哪一步；不取鎖，計算中也能回應。 |
 | GET | `/api/mesh/{h}` | `mesh` | `h: str` |  |

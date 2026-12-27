@@ -7,11 +7,12 @@ import re
 import time
 from urllib.parse import quote, urlparse
 
+import numpy as np
 from fastapi import FastAPI, File, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from . import __version__, ai, ai_agy, ai_claude, assembly, bambu, exporter, library, meshio, motion, sketch
+from . import __version__, ai, ai_agy, ai_claude, assembly, automate, bambu, exporter, library, meshio, motion, sketch
 from .engine import BLOBS, LOCK, LRU, PROGRESS, Evaluator, FeatureError, describe_edge, describe_face, load_blob, match_ref
 from .expr import ExprError, resolve_params
 from .paths import DATA, EXAMPLES, EXPORTS, GENERATED, PROJECTS, STATIC
@@ -110,6 +111,29 @@ def interference(body: dict):
                 if v > .01:
                     out.append({"a": b, "b": a, "an": bn, "bn": an, "v": round(v, 3), "thread": bool(f or g) and v < .2 * min(s.volume, q.volume)})
     return {"count": len(items), "pairs": sorted(out, key=lambda r: (r["thread"], -r["v"]))[:200]}
+
+
+@app.post("/api/automate")
+def automate_plan(body: dict):
+    """自動組裝建議：只計算，不存檔。"""
+    automate.JOB[0] += 1
+    job = automate.JOB[0]  # 排隊前就記下，之後有新要求時這次的模擬才會提早結束
+    with LOCK:
+        return automate.plan(body["doc"], body.get("ids"), body.get("opts"), job)
+
+
+@app.post("/api/automate/stop")
+async def automate_stop():
+    automate.JOB[0] += 1
+    return {"ok": True}
+
+
+@app.post("/api/snap")
+def automate_snap(body: dict):
+    """拖曳中的物件附近可吸附的位置。"""
+    with LOCK:
+        m = np.array(body["m"], float).reshape(4, 4).T
+        return automate.snap(body["doc"], body["id"], m, body.get("r", 3), body.get("skip") or (), body.get("only"))
 
 
 @app.post("/api/print")

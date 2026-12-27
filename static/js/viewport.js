@@ -80,7 +80,7 @@ export class Viewport {
     this.proxy = new T.Object3D(); s.add(this.proxy);
     const g = this.gizmo = new TransformControls(this.cam, r.domElement); g.setSize(0.85); s.add(g.getHelper()); g.enabled = false; g.getHelper().visible = false;
     g.addEventListener('dragging-changed', e => { o.enabled = !e.value; if (e.value) this.gz0 = this.proxy.matrixWorld.clone(); else { this.justDragged = true; this.cb.gizmoEnd?.(this.proxy); } });
-    g.addEventListener('objectChange', () => { this.proxy.updateMatrixWorld(); this.moveLive(); });
+    g.addEventListener('objectChange', () => { this.proxy.updateMatrixWorld(); this.moveLive(); if (g.dragging) this.cb.gizmoMove?.(this.proxy); });
     g.addEventListener('change', () => this.draw());
     new ResizeObserver(() => this.resize()).observe(el);
     let down = null;

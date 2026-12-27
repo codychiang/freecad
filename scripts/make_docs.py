@@ -12,7 +12,7 @@ from restore_from_md import files  # noqa: E402
 MD = ROOT / "md"
 GROUPS = {
     "01-安裝與設定": ["*.bat", "*.ps1", "requirements*.txt", "README.md", ".gitignore", ".gitattributes", "*.code-workspace"],
-    "02-後端核心": ["easycad/__*.py", "easycad/paths.py", "easycad/expr.py", "easycad/engine.py", "easycad/sketch.py", "easycad/motion.py", "easycad/server.py"],
+    "02-後端核心": ["easycad/__*.py", "easycad/paths.py", "easycad/expr.py", "easycad/engine.py", "easycad/sketch.py", "easycad/motion.py", "easycad/automate.py", "easycad/server.py"],
     "03-零件庫": ["easycad/library.py"],
     "04-網格與輸出": ["easycad/meshio.py", "easycad/exporter.py", "easycad/assembly.py", "easycad/bambu.py", "easycad/colormix.py", "easycad/blender_worker.py", "easycad/ai.py", "easycad/ai_agy.py", "easycad/ai_claude.py"],
     "05-前端": ["static/*.*", "static/css/*.css", "static/js/*.js", "static/icons/*.svg"],

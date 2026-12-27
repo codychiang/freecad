@@ -4,6 +4,7 @@ import { S, api, apiJson, node, roots, consumed, commit, newId, uniqueName, sele
 import { TYPES } from './schema.js';
 import { withProgress } from './progress.js';
 import { catalog, partDefaults, partSpec } from './library.js';
+import { mates } from './automate.js';
 
 const r3 = v => Math.round(v * 1e4) / 1e4;
 const clone = o => JSON.parse(JSON.stringify(o));
@@ -25,7 +26,7 @@ export function paste() {
   const c = clone(clip), map = Object.fromEntries(c.nodes.map((n, i) => [n.id, newId() + i])), have = new Map(S.doc.params.map(p => [p.name, String(p.expr)])), diff = c.params.filter(p => have.has(p.name) && have.get(p.name) !== String(p.expr)).map(p => p.name);
   commit(d => {
     d.params.push(...c.params.filter(p => !have.has(p.name)));
-    for (const n of c.nodes) { const top = clip.ids.includes(n.id); n.id = map[n.id]; n.in = (n.in || []).map(i => map[i]).filter(Boolean); if (n.p?.ref?.node) { if (map[n.p.ref.node]) n.p.ref.node = map[n.p.ref.node]; } for (const r of n.p?.refs || []) if (map[r.node]) r.node = map[r.node]; if (top) n.name = uniqueName(n.name); d.nodes.push(n); }
+    for (const n of c.nodes) { const top = clip.ids.includes(n.id); n.id = map[n.id]; if (n.glue) n.glue = n.glue + '-' + map[c.nodes[0].id]; n.in = (n.in || []).map(i => map[i]).filter(Boolean); if (n.p?.ref?.node) { if (map[n.p.ref.node]) n.p.ref.node = map[n.p.ref.node]; } for (const r of n.p?.refs || []) if (map[r.node]) r.node = map[r.node]; if (top) n.name = uniqueName(n.name); d.nodes.push(n); }
   });
   select(clip.ids.map(i => ({ id: map[i] }))); toast(diff.length ? `已貼上。同名變數沿用目前專案的值：${diff.slice(0, 3).join('、')}` : '已貼上', 'ok');
 }
@@ -34,7 +35,7 @@ export function paste() {
 export function alignPanel(ids, vp) {
   ids = ids.filter(i => node(i)?.type !== 'sketch' && !consumed().has(i)); if (!ids.length) return [];
   const span = (i, a) => { const b = vp.box([i]); return b.isEmpty() ? null : [b.min[a], b.max[a]]; };
-  const go = (f, note) => { const mv = f(); if (!mv?.length) return; commit(() => { for (const [i, a, d] of mv) { const n = node(i), k = 'xyz'.indexOf(a); n.pos ||= [0, 0, 0]; n.pos[k] = shift(n.pos[k], d); if (n.motion && n.motion.kind !== 'slide') n.motion['c' + a] = shift(n.motion['c' + a] ?? 0, d); } }); toast(note, 'ok'); };
+  const go = (f, note) => { const mv = f(); if (!mv?.length) return; const own = new Set(mv.map(q => q[0])), all = mv.flatMap(([i, a, d]) => [[i, a, d], ...mates(i).filter(j => !own.has(j)).map(j => [j, a, d])]).filter((q, k, l) => l.findIndex(p => p[0] === q[0] && p[1] === q[1]) === k); commit(() => { for (const [i, a, d] of all) { const n = node(i), k = 'xyz'.indexOf(a); n.pos ||= [0, 0, 0]; n.pos[k] = shift(n.pos[k], d); if (n.motion && n.motion.kind !== 'slide') n.motion['c' + a] = shift(n.motion['c' + a] ?? 0, d); } }); toast(note, 'ok'); };
   const at = ([lo, hi], t) => lo + (hi - lo) * t, btn = (l, title, fn) => h('button', { class: 'btn sm', title, onclick: fn }, l);
   const row = a => h('div', { class: 'al' }, h('b', {}, a.toUpperCase()), ...[['最小', 0], ['中心', 0.5], ['最大', 1]].map(([l, t]) => btn(l, `${a.toUpperCase()} 向${l}對齊`, () => go(() => { const s = ids.map(i => [i, span(i, a)]).filter(q => q[1]), to = ids.length > 1 ? at(s[0][1], t) : 0; return s.slice(ids.length > 1 ? 1 : 0).map(([i, q]) => [i, a, to - at(q, t)]); }, ids.length > 1 ? `已對齊到「${node(ids[0]).name}」` : '已對齊到原點'))),
     ids.length > 2 && btn('等距', `${a.toUpperCase()} 向等距分佈`, () => go(() => { const s = ids.map(i => [i, span(i, a)]).filter(q => q[1]).sort((p, q) => at(p[1], 0.5) - at(q[1], 0.5)), c0 = at(s[0][1], 0.5), c1 = at(s.at(-1)[1], 0.5); return s.map(([i, q], k) => [i, a, c0 + (c1 - c0) * k / (s.length - 1) - at(q, 0.5)]); }, '已等距分佈')));

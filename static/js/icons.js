@@ -33,6 +33,8 @@ const P = {
   section: '<path d="M12 3l8 4.500v9L12 21l-8-4.500v-9z"/><path class="f" d="M12 3v18l-8-4.500v-9z"/>',
   move: '<path d="M12 3v18M3 12h18M9.500 5.500L12 3l2.500 2.500M9.500 18.500L12 21l2.500-2.500M5.500 9.500L3 12l2.500 2.500M18.500 9.500L21 12l-2.500 2.500"/>',
   rotate: '<path d="M19.500 12a7.500 7.500 0 11-2.500-5.600M17.500 2.500v4.200h-4.200"/>',
+  auto: '<circle cx="8.500" cy="14.500" r="5"/><circle cx="8.500" cy="14.500" r="1.500"/><circle class="a" cx="17" cy="7" r="3.500"/><path class="a" d="M17 2v1.500M17 10.500V12M12 7h1.500M20.500 7H22"/><path d="M8.500 8v1.500M8.500 19.500V21M2 14.500h1.500M13.500 14.500H15"/>',
+  glue: '<path d="M5 4v8a7 7 0 0014 0V4h-4.500v8a2.500 2.500 0 01-5 0V4z"/><path class="a" d="M5 8h4.500M14.500 8H19"/>',
   attach: '<path d="M4 18l8 3 8-3-8-3z"/><path class="a" d="M12 3v9M9 9l3 3 3-3"/>',
   new: '<path d="M6 3h8l5 5v13H6zM14 3v5h5"/>', open: '<path d="M3 19V5h6l2 2.500h8V10M3 19l3-9h16l-3 9z"/>',
   save: '<path d="M4 4h13l3 3v13H4zM8 4v5h7V4M8 20v-7h8v7"/>', undo: '<path d="M8 5L4 9l4 4M4 9h10a5.500 5.500 0 010 11h-3"/>', redo: '<path d="M16 5l4 4-4 4M20 9H10a5.500 5.500 0 000 11h3"/>',
