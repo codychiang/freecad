@@ -17,13 +17,13 @@ export class Grab {
     addEventListener('keydown', e => this.key(e), true);
     addEventListener('keyup', e => { const o = this.on; if (o?.held !== e.key.toLowerCase()) return; if (performance.now() - o.t0 > 300 && o.used && o.num === '') this.end(true); else o.held = null; }, true);
     addEventListener('blur', () => this.end(false));
+    addEventListener('pointermove', e => { const p = this.press; if (!p || this.on) return; if (!(e.buttons & 1)) this.press = null; else if (Math.hypot(e.clientX - p.x, e.clientY - p.y) > 4) { this.press = null; this.start(p.mode, 'mouse'); } });
+    addEventListener('pointerup', () => { this.press = null; });
   }
   /** 讓按鈕可以「按住拖曳」；只點一下則維持原本的功能 */
   holdable(btn, mode) {
-    let p = null; btn.title += '；按住拖曳可直接' + (mode === 'move' ? '移動' : '旋轉');
-    btn.addEventListener('pointerdown', e => { if (e.button === 0) p = [e.clientX, e.clientY]; });
-    addEventListener('pointermove', e => { if (!p || this.on) return; if (Math.hypot(e.clientX - p[0], e.clientY - p[1]) > 4) { p = null; this.start(mode, 'mouse'); } });
-    addEventListener('pointerup', () => { p = null; }); return btn;
+    btn.title += (btn.title ? '；' : '') + '按住拖曳可直接' + (mode === 'move' ? '移動' : '旋轉');
+    btn.addEventListener('pointerdown', e => { if (e.button === 0) this.press = { x: e.clientX, y: e.clientY, mode }; }); return btn;
   }
   start(mode, held = null) {
     if (this.on) { if (this.on.mode !== mode) { const k = this.on.held; this.end(false); this.start(mode, k); } return; }
