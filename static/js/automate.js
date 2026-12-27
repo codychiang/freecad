@@ -64,7 +64,7 @@ export class Adjust {
   /** ctx: {vp, placeOf, renderProps, gizmo():目前模式, picked():選取的頂層零件 id, sync(), box} */
   constructor(ctx) {
     Object.assign(this, ctx, { step: load('nudge', 1), ang: load('nudgeA', 15), magnet: load('magnet', true), solo: load('soloMove', true), held: new Set(), st: null });
-    this.box.id = 'adjust-box'; this.box.hidden = true; addEventListener('blur', () => this.halt?.());
+    this.box.id = 'adjust-box'; this.box.hidden = true; addEventListener('blur', () => this.halt?.()); this.initTips();
   }
   /** 整組黏合件；接合、貼附與修正用 */
   ids(id) { return mates(id); }
@@ -95,7 +95,7 @@ export class Adjust {
   setMagnet(v) { this.magnet = v; keep('magnet', v); this.sync(); }
   /** 開始移動：ids 為選取的零件，all 為實際會動的，at 為游標位置，redo 在吸附結果晚到時重畫 */
   begin(ids, all, at, redo) {
-    const s = this.st = { main: ids.length === 1 ? ids[0] : null, all, redo, its: this.vp.items.filter(x => x.mesh && all.includes(x.id)), c: this.vp.box(all).getCenter(new T.Vector3()), low: new Map(), lock: null, face: null, busy: false }; s.l = s.main && this.loc(s.main); const z = this.vp.box(all).getSize(new T.Vector3()); s.foot = n => Math.abs(n.x) * z.y * z.z + Math.abs(n.y) * z.x * z.z + Math.abs(n.z) * z.x * z.y;
+    const s = this.st = { main: ids.length === 1 ? ids[0] : null, all, redo, its: this.vp.items.filter(x => x.mesh && all.includes(x.id)), c: this.vp.box(all).getCenter(new T.Vector3()), low: new Map(), lock: null, face: null, busy: false }; s.l = s.main && this.loc(s.main); s.b0 = this.vp.box(all); s.sides = new Map(); const z = this.vp.box(all).getSize(new T.Vector3()); s.foot = n => Math.abs(n.x) * z.y * z.z + Math.abs(n.y) * z.x * z.z + Math.abs(n.z) * z.x * z.y;
     const f = this.flat(this.vp.under(at, all)); if (f && Math.abs(this.low(f.n) - f.w) < 0.05) s.rest = f; // 本來就貼在這個面上：沿面滑動，不跳到游標中央
   }
   /** 平面的世界法向與位置；不是平面時為 null */
@@ -115,27 +115,69 @@ export class Adjust {
     for (const x of s.its) { const e = x.m.elements, a = x.d.g.attributes.position.array, u = [0, 4, 8, 12].map(j => n.x * e[j] + n.y * e[j + 1] + n.z * e[j + 2]); for (let i = 0; i < a.length; i += 3) { const v = u[0] * a[i] + u[1] * a[i + 1] + u[2] * a[i + 2]; if (v + u[3] < m) m = v + u[3]; } }
     s.low.set(k, m); return m;
   }
+  /** 零件外側可以貼的面：平面，以及圓柱、球等在最外緣的切面（curved） */
+  sides(x) {
+    const s = this.st; if (s.sides.has(x)) return s.sides.get(x);
+    const box = new T.Box3(), all = [], I = x.d.g.index.array, a = x.d.g.attributes.position.array, p = new T.Vector3(), q = { x, box, all }; s.sides.set(x, q);
+    for (const f of x.d.faces) {
+      const b = new T.Box3(); for (let i = f.o; i < f.o + f.n; i++) b.expandByPoint(p.fromArray(a, I[i] * 3).applyMatrix4(x.m)); box.union(b);
+      if (f.t === 'PLANE' && f.n) { const n = new T.Vector3(...f.d).transformDirection(x.m); all.push({ n, w: n.dot(p), b, h: { item: x, kind: 'face', i: x.d.faces.indexOf(f) } }); }
+    }
+    for (let k = 0; k < 3; k++) for (const g of [1, -1]) { const n = new T.Vector3().setComponent(k, g), w = g > 0 ? box.max.getComponent(k) : -box.min.getComponent(k); if (!all.some(f => f.n.dot(n) > 0.9999 && Math.abs(f.w - w) < 0.05)) all.push({ n, w, b: box, k, curved: true, h: { item: x } }); }
+    const round = [0, 1, 2].filter(k => all.some(f => f.curved && f.k === k)); for (const f of all) if (f.curved) f.mid = round.filter(k => k !== f.k);
+    return q;
+  }
+  /** 沒有把游標移到對方的面上，只是把零件拖近：找最近、可以貼上去的面。v 為目前平移，done 為已經貼住的面 */
+  close(v, mask, R, done = []) {
+    const s = this.st, me = s.b0.clone().translate(v), wide = me.clone().expandByScalar(R), eps = 0.2; let best = null;
+    for (const x of this.vp.items) {
+      if (!x.mesh || x.ghost || x.kind === 'sketch' || s.all.includes(x.id) || !this.vp.box([x.id]).intersectsBox(wide)) continue; const { box, all } = this.sides(x);
+      for (const f of all) {
+        const u = f.n.toArray(); if (u.some((c, k) => !mask[k] && Math.abs(c) > 1e-4) || done.some(g => Math.abs(g.n.dot(f.n)) > 1e-3)) continue;
+        const d = f.w - this.low(f.n) - v.dot(f.n); f.rest ??= Math.abs(d + v.dot(f.n)) < 0.05; // d 小於 0 是還沒碰到，大於 0 是已經穿入
+        if (f.rest && d < 0.005) { if (d < -R) f.rest = false; continue; } // 原本就貼著：可以直接拉開
+        if (d < -R || d > R * 1.5 || best && Math.abs(d) >= Math.abs(best.d)) continue;
+        const k = u.findIndex(c => Math.abs(c) > 0.9999), ax = [0, 1, 2].filter(j => j !== k), at = (b, j) => [b.min.getComponent(j), b.max.getComponent(j)];
+        if (ax.some(j => { const [a, b] = at(me, j), [l, h] = at(f.b, j), g = k < 0 ? Math.abs(d) : -eps; return Math.min(b, h) - Math.max(a, l) < -g; })) continue;
+        if (f.mid?.some(j => { const [a, b] = at(me, j), [l, h] = at(box, j); return (l + h) / 2 < a || (l + h) / 2 > b; })) continue;
+        f.top ??= f.curved || (k < 0 ? !x.d.g.attributes.position.array.some((_, i, a) => i % 3 === 0 && f.n.dot(new T.Vector3(a[i], a[i + 1], a[i + 2]).applyMatrix4(x.m)) > f.w + 0.05) : f.w > (u[k] > 0 ? box.max.getComponent(k) : -box.min.getComponent(k)) - 0.05);
+        if (!f.top && ax.some(j => { const [a, b] = at(me, j), [l, h] = at(f.b, j); return a < l - eps || b > h + eps; })) continue; // 凹進去的面：放得下才貼
+        best = { ...f, d, k, box };
+      }
+    }
+    if (best) v.addScaledVector(best.n, best.d); return best;
+  }
+  /** 貼上後，邊緣或中心差一點點就順便對齊 */
+  edge(v, f, mask, r) {
+    const s = this.st; if (f.k < 0) return;
+    for (let j = 0; j < 3; j++) if (j !== f.k && mask[j] && !f.also?.some(g => Math.abs(g.n.getComponent(j)) > 1e-3)) {
+      const a = s.b0.min.getComponent(j) + v.getComponent(j), b = s.b0.max.getComponent(j) + v.getComponent(j), l = f.box.min.getComponent(j), h = f.box.max.getComponent(j), e = [(l + h - a - b) / 2, l - a, h - b].sort((p, q) => Math.abs(p) - Math.abs(q))[0];
+      if (Math.abs(e) < r) v.setComponent(j, v.getComponent(j) + e);
+    }
+  }
   /** D 為滑鼠算出的平移；回傳吸附後的變換。mask 為可動的軸，off 時不吸附 */
   stick(D, at, mask = [1, 1, 1], off = false) {
     const s = this.st; if (!s) return D; Object.assign(s, { D, at, mask, off }); const full = mask.every(Boolean), v = new T.Vector3().setFromMatrixPosition(D); s.face = s.used = null;
     if (off || !this.magnet) { s.lock = s.want = s.warn = null; this.vp.hover(null); this.say(''); return D; }
-    let f = this.over(at);
+    let f = this.over(at); const R = Math.min(25, Math.max(1, this.vp.pxSize(s.c.clone().add(v)) * 32));
+    if (f && full && Math.abs(f.n.z) < 0.7) { const g = this.close(v.clone(), mask, R); if (g && g.n.dot(f.n) > 0.9999 && g.h.item === f.h.item) f = null; } // 從旁邊靠過去：保留原本的高度與前後位置
     if (f && full) {
       const same = s.rest && s.rest.n.dot(f.n) > 0.99999 && Math.abs(s.rest.w - f.w) < 0.05; v.copy(same ? f.p.clone().sub(s.rest.p) : f.p.clone().sub(s.c));
       for (let k = 0; k < 3; k++) v.setComponent(k, Math.round(v.getComponent(k) * 100) / 100);
       v.addScaledVector(f.n, f.w - this.low(f.n) - v.dot(f.n));
     } else if (f) { const d = f.w - this.low(f.n) - v.dot(f.n); if (f.n.toArray().some((c, k) => !mask[k] && Math.abs(c) > 1e-4) || Math.abs(d) > this.range()) f = null; else v.addScaledVector(f.n, d); }
+    if (f) { if (full) this.close(v, mask, R, [f]); } else if ((f = this.close(v, mask, R))) { f.also = []; for (let g; f.also.length < 2 && (g = this.close(v, mask, R, [f, ...f.also]));) f.also.push(g); this.edge(v, f, mask, R * 0.4); }
     let E = new T.Matrix4().makeTranslation(v); s.face = f; const q = s.lock;
     if (s.main && s.l) {
       const key = v.toArray().map(c => c.toFixed(3)).join(); if (key !== s.key && !s.end) { s.key = key; s.want = { E, S: null }; // 有頭的零件（螺絲、銷）：原點貼在面上再查一次，靠近孔時直接坐進孔口
         if (f && full) { const e = s.l.elements, o = f.n.x * e[12] + f.n.y * e[13] + f.n.z * e[14]; if (Math.abs(f.n.x * e[8] + f.n.y * e[9] + f.n.z * e[10]) > 0.9999 && this.low(f.n) < o - 0.05) s.want.S = new T.Matrix4().makeTranslation(v.clone().addScaledVector(f.n, f.w - o - v.dot(f.n))); }
         this.ask(s);
       }
-      if (q && q.at.distanceTo(v) <= q.r * 0.6) { // 太遠就脫離；晚到的結果只用在附近
+      if (q && q.at.distanceTo(v) <= q.r * 0.6 && !(q.kind === 'face' && (!f || f.also))) { // 太遠就脫離；晚到的結果只用在附近
         const w = new T.Vector3().setFromMatrixPosition(q.D); if (full) { E = q.D.clone(); s.used = q; } else if (q.kind !== 'mesh') { const d = w.sub(q.at); if (mask.some((m, k) => m && Math.abs(d.getComponent(k)) > 1e-4)) { mask.forEach((m, k) => { if (m) v.setComponent(k, q.at.getComponent(k) + d.getComponent(k)); }); E = new T.Matrix4().makeTranslation(v); s.used = q; } }
       }
     }
-    this.vp.hover(f?.h ?? null); const t = this.stuck(); this.say(t ? `已吸附：${t}` : s.warn || '', !t); return E;
+    this.vp.hover(f?.h.kind ? f.h : null); const t = this.stuck(); this.say(t ? `已吸附：${t}` : s.warn || '', !t); return E;
   }
   stuck() { const s = this.st, side = f => { const k = f.n.toArray().findIndex(c => Math.abs(c) > 0.9999); return k < 0 ? '表面' : [['右', '左'], ['後', '前'], ['上', '下']][k][f.n.getComponent(k) > 0 ? 0 : 1] + '面'; }; return s.used ? s.used.text : s.face ? `「${node(s.face.h.item.id)?.name ?? ''}」${side(s.face)}` : ''; }
   /** 向後端查附近的孔、軸、齒輪與可對齊的面；一次只查一個，永遠查最新的位置 */
@@ -178,12 +220,29 @@ export class Adjust {
     const c = this.pivot(ids), ax = new T.Vector3(+(k === 0), +(k === 1), +(k === 2)), D = new T.Matrix4().makeTranslation(...c).multiply(new T.Matrix4().makeRotationAxis(ax, deg * Math.PI / 180)).multiply(new T.Matrix4().makeTranslation(...c.clone().negate()));
     this.moveBy(D, this.own(ids), ids[0], null, 'turn' + ids);
   }
+  /** 3D 座標軸兩端的箭頭：單箭頭一格、雙箭頭五格 */
+  initTips() {
+    this.tips = h('div', { id: 'axis-tips', hidden: true, onpointerleave: () => { this.still = false; this.placeTips(); } }); this.tip = [];
+    for (let k = 0; k < 3; k++) for (const s of [1, 5, -1, -5]) {
+      const n = Math.abs(s), l = `${'XYZ'[k]} 軸${s < 0 ? '減' : '加'} ${n} 格`, b = h('button', { class: 'at x' + k, title: `${l}，按住連續移動`, 'aria-label': l, html: `<svg viewBox="0 0 24 24"><path d="${n > 1 ? 'M5 5l7 7-7 7M12 5l7 7-7 7' : 'M9 5l7 7-7 7'}"/></svg>` });
+      b.addEventListener('pointerenter', () => { this.still = true; }); b.addEventListener('pointerleave', () => { this.still = false; this.placeTips(); }); // 游標停在按鈕上時不移走，才能連續點
+      this.repeat(b, () => this.nudge(k, r4(s * this.step)), true); this.tips.append(b); this.tip.push([k, s, b]);
+    }
+  }
+  placeTips() {
+    const { vp } = this, on = vp.gz && vp.gizmo.enabled && vp.gizmo.mode === 'translate' && !vp.gizmo.dragging && !this.box.hidden && this.picked().length > 0; this.tips.hidden = !on; if (!on) { this.still = false; return; } if (this.still) return;
+    const c = vp.proxy.position, w = vp.el.clientWidth, H = vp.el.clientHeight, L = vp.pxSize(c) * 100, at = p => { const q = p.clone().project(vp.cam); return [(q.x + 1) / 2 * w, (1 - q.y) / 2 * H]; }, o = at(c);
+    for (const [k, s, b] of this.tip) {
+      const e = at(c.clone().setComponent(k, c.getComponent(k) + Math.sign(s) * L)), d = Math.hypot(e[0] - o[0], e[1] - o[1]); b.hidden = d < 28; if (b.hidden) continue; // 軸幾乎正對鏡頭時看不出方向，不顯示
+      const u = [(e[0] - o[0]) / d, (e[1] - o[1]) / d], r = d + (Math.abs(s) > 1 ? 46 : 18); b.style.transform = `translate(${o[0] + u[0] * r}px,${o[1] + u[1] * r}px) translate(-50%,-50%) rotate(${Math.atan2(u[1], u[0])}rad)`;
+    }
+  }
   /** 按下先走一次，按住就連續走；鍵盤操作只走一次 */
-  repeat(btn, fn) {
+  repeat(btn, fn, loose) {
     let t = 0, sig = ''; const stop = () => { clearTimeout(t); t = 0; }, tick = () => { if (!btn.isConnected || this.box.hidden || this.picked().join() !== sig) return stop(); if (!building()) fn(); t = setTimeout(tick, 120); };
     btn.addEventListener('pointerdown', e => { if (e.button) return; btn.setPointerCapture(e.pointerId); stop(); this.halt = stop; sig = this.picked().join(); fn(); t = setTimeout(tick, 350); });
     for (const k of ['pointerup', 'pointercancel', 'lostpointercapture', 'blur']) btn.addEventListener(k, stop);
-    btn.addEventListener('pointermove', e => { if (!t) return; const r = btn.getBoundingClientRect(); if (e.clientX < r.left - 12 || e.clientX > r.right + 12 || e.clientY < r.top - 12 || e.clientY > r.bottom + 12) stop(); });
+    btn.addEventListener('pointermove', e => { if (!t || loose) return; const r = btn.getBoundingClientRect(); if (e.clientX < r.left - 12 || e.clientX > r.right + 12 || e.clientY < r.top - 12 || e.clientY > r.bottom + 12) stop(); });
     btn.addEventListener('click', e => { if (!e.detail) fn(); }); return btn;
   }
   /** 選取或模式改變時重畫；咬合中的齒輪另外顯示繞轉滑桿 */

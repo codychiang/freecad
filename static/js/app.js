@@ -39,7 +39,7 @@ const vp = new Viewport($('#view'), {
   canBox: () => !session && !measuring && !sk.active && !grab?.on,
   boxMove: (ids, e) => { const L = boxed(ids, e); vp.related = []; vp.highlight(L.map(id => ({ id }))); $('#st-main').textContent = `圈到 ${L.length} 個零件`; },
   boxDone: (ids, e) => { if (ids) select(boxed(ids, e).map(id => ({ id }))); else mark(); $('#st-main').textContent = ids && S.sel.length ? `已選取 ${S.sel.length} 個零件` : idle(); },
-  camera: cam => { showRoll(); checks?.place(); const m = new T.Matrix4().makeRotationFromQuaternion(cam.quaternion.clone().invert()).elements; $('#cube').style.transform = `matrix3d(${m[0]},${-m[1]},${m[2]},0,${m[4]},${-m[5]},${m[6]},0,${m[8]},${-m[9]},${m[10]},0,0,0,0,1)`; },
+  camera: cam => { showRoll(); checks?.place(); checks?.adjust.placeTips(); const m = new T.Matrix4().makeRotationFromQuaternion(cam.quaternion.clone().invert()).elements; $('#cube').style.transform = `matrix3d(${m[0]},${-m[1]},${m[2]},0,${m[4]},${-m[5]},${m[6]},0,${m[8]},${-m[9]},${m[10]},0,0,0,0,1)`; },
 });
 let faces = null, checks = null, grab = null;
 const mo = new Motion(vp, $('#motion-box'), { rootOf, before: () => { asm.set('asm', true); if (session) endSession(); stopMeasure(); setGz(null); }, changed: () => syncTools() });
@@ -76,14 +76,16 @@ async function placeNew() {
     }
   }
   if (was.doc !== doc || !(S.fit || S.fresh)) { known = { doc, ids }; S.fresh = null; return false; }
-  const add = solid.filter(n => S.fresh ? S.fresh.includes(n.id) : [...subtree(n.id)].every(i => !was.ids.has(i))), rest = solid.filter(n => !add.includes(n) && isVisible(n));
+  const sets = (S.fresh || [solid.filter(n => [...subtree(n.id)].every(i => !was.ids.has(i))).map(n => n.id)]).map(g => solid.filter(n => g.includes(n.id))).filter(g => g.length), add = sets.flat(), rest = solid.filter(n => !add.includes(n) && isVisible(n));
   if (add.some(n => !S.res.nodes[n.id])) return false; // 還沒重建完
-  known = { doc, ids }; S.fresh = null; if (!add.length || !rest.length) return false;
+  known = { doc, ids }; S.fresh = null; if (!add.length || !rest.length && sets.length < 2) return false;
   const box = async n => { const b = new T.Box3(); for (const q of itemsFor(n.id)) { const m = await getMesh(q.h); if (m.bbox) b.union(new T.Box3(new T.Vector3(...m.bbox[0]), new T.Vector3(...m.bbox[1])).applyMatrix4(q.m)); } return b; };
-  const all = await Promise.all([...add, ...rest].map(box)), me = new T.Box3(); all.slice(0, add.length).forEach(b => me.union(b)); if (me.isEmpty() || S.doc !== doc || add.some(n => !node(n.id))) return false;
-  const v = freeSpot(me, all.slice(add.length)); if (!v) return false;
-  placed = add.map(n => n.id); translate(placed, [...v, 0], null, amend);
-  document.querySelector('.toast.placed')?.remove(); toast(`已把${add.length === 1 ? `「${add[0].name}」` : '新零件'}放在旁邊，避免重疊`, 'ok placed', { label: '改放原位', run: () => { if (S.doc === doc && add.every(n => node(n.id))) { translate(add.map(n => n.id), [-v[0], -v[1], 0]); renderProps(); } } });
+  const all = new Map(await Promise.all([...add, ...rest].map(async n => [n, await box(n)]))); if (S.doc !== doc || add.some(n => !node(n.id))) return false;
+  const busy = rest.map(n => all.get(n)), moved = []; // 每次加入或貼上的一批各自找空位，批內相對位置不變
+  for (const g of sets) { const me = new T.Box3(); g.forEach(n => me.union(all.get(n))); if (me.isEmpty()) continue; const v = freeSpot(me, busy); if (v) { moved.push([g.map(n => n.id), v]); me.translate(new T.Vector3(...v, 0)); } busy.push(me); }
+  if (!moved.length) return false;
+  placed = moved.flatMap(m => m[0]); for (const [l, v] of moved) translate(l, [...v, 0], null, amend);
+  document.querySelector('.toast.placed')?.remove(); toast(`已把${add.length === 1 ? `「${add[0].name}」` : '新零件'}放在旁邊，避免重疊`, 'ok placed', { label: '改放原位', run: () => { if (S.doc === doc && add.every(n => node(n.id))) { moved.forEach(([l, v], i) => translate(l, [-v[0], -v[1], 0], null, i ? amend : undefined)); renderProps(); } } });
   renderProps(); return true;
 }
 async function refreshView() {
@@ -185,7 +187,7 @@ function add(type, { p = {}, ins = [], name, ...rest } = {}, noSel) {
     const ps = mod && isSolid(mod) ? parentsOf(mod) : []; d.nodes.push(n); for (const q of ps) q.in = q.in.map(i => i === mod ? id : i);
     for (const s of d.nodes) if (s.type === 'sketch' && ins.length === 1 && false) s.p.ref.node = id;
   });
-  if (!ins.length && type !== 'sketch' && !rest.pos) (S.fresh ||= []).push(id);
+  if (!ins.length && type !== 'sketch' && !rest.pos) (S.fresh ||= []).push([id]);
   treeOpen.add(id); if (!noSel) select([{ id }]); return id;
 }
 function target(label) { // 目前要修改的實體
@@ -288,7 +290,7 @@ async function measurePick(hit) {
   if (!hit) return; const q = measuring; if (q.picks.length === 2) { q.picks = []; vp.annotate([]); } q.picks.push(hit); mark(); if (q.picks.length < 2) { measureHint(descInfo(hit.kind, infoOf(hit)) + '。再點第二個計算距離'); return; }
   try { const r = await apiJson('measure', Object.fromEntries(['a', 'b'].map((k, i) => [k, { h: q.picks[i].item.h, m: q.picks[i].item.m.elements, kind: q.picks[i].kind, i: q.picks[i].i }]))); if (measuring !== q) return; vp.annotate(r.dist > 1e-6 ? [vp.line(r.p, r.q)] : []); measureHint([`最短距離 ${fmt(r.dist, 3)} mm`, r.centers != null && `圓心距 ${fmt(r.centers, 3)} mm`, r.angle != null && `夾角 ${fmt(r.angle, 2)}°`].filter(Boolean).join('，')); } catch (e) { toast(e.message, 'err'); }
 }
-const adjust = new Adjust({ vp, placeOf, renderProps: () => renderProps(), gizmo: () => asm.mode === 'asm' && !session && gz, picked: movable, sync: () => { updateGizmo(); syncTools(); }, box: h('div') }); $('#dock').append(adjust.box);
+const adjust = new Adjust({ vp, placeOf, renderProps: () => renderProps(), gizmo: () => asm.mode === 'asm' && !session && gz, picked: movable, sync: () => { updateGizmo(); syncTools(); }, box: h('div') }); $('#dock').append(adjust.box); $('#stage').insertBefore(adjust.tips, $('#dock'));
 const autoAssemble = () => { if (!roots().some(n => n.type !== 'sketch')) { toast('請先放入齒輪等零件，再按「自動組裝」'); return; } toAsm(); endSession(true); stopMeasure(); setGz(null); autoDialog(selIds().map(rootOf).filter((v, i, a) => a.indexOf(v) === i), { vp, play: () => mo.playing || mo.toggle() }); };
 faces = new FaceCards({ vp, box: h('div'), pick: hit => session?.onPick(hit) }); $('#dock').append(faces.box);
 checks = new Joints({ vp, adjust, bed: () => asm.bed.slice(0, 2), hint: $('#hint'), sync: () => syncTools(), hidden: () => asm.mode !== 'asm' || !$('#motion-box').hidden && (mo.playing || mo.t > 0) || !!session || !!measuring || sk.active || !!grab?.on,
@@ -338,12 +340,12 @@ function remove(ids, deep) {
 }
 function duplicate() {
   const ids = selIds().filter(i => !consumed().has(i)); if (!ids.length) { toast('請選取頂層物件再複製'); return; } const made = [], tag = newId(), whole = {};
-  commit(d => { for (const id of ids) { const map = {}; for (const i of subtree(id)) map[i] = newId() + Object.keys(map).length; for (const i of Object.keys(map)) { const c = JSON.parse(JSON.stringify(node(i))); c.id = map[i]; if (c.glue) c.glue += '-' + tag; c.in = c.in.map(k => map[k]); if (c.p.ref && map[c.p.ref.node]) c.p.ref.node = map[c.p.ref.node]; if (i === id) { c.name = uniqueName(c.name.replace(/ \d+$/, '')); if (c.pos && typeof c.pos[0] === 'number') c.pos[0] += 10; made.push({ id: c.id }); } d.nodes.push(c); } Object.assign(whole, map); } const js = copyJoints(d.joints, whole); if (js.length) d.joints.push(...js); }); select(made);
+  commit(d => { for (const id of ids) { const map = {}; for (const i of subtree(id)) map[i] = newId() + Object.keys(map).length; for (const i of Object.keys(map)) { const c = JSON.parse(JSON.stringify(node(i))); c.id = map[i]; if (c.glue) c.glue += '-' + tag; c.in = c.in.map(k => map[k]); if (c.p.ref && map[c.p.ref.node]) c.p.ref.node = map[c.p.ref.node]; if (i === id) { c.name = uniqueName(c.name.replace(/ \d+$/, '')); if (c.type === 'sketch' && c.pos && typeof c.pos[0] === 'number') c.pos[0] += 10; made.push({ id: c.id }); } d.nodes.push(c); } Object.assign(whole, map); } const js = copyJoints(d.joints, whole); if (js.length) d.joints.push(...js); (S.fresh ||= []).push(made.map(m => m.id)); }); select(made);
 }
 function nodeMenu(at) {
   const ids = selIds(), n = one(), top = ids.length && ids.every(i => !consumed().has(i)); if (!ids.length) { menu(at, [{ label: '縮放至全部', icon: 'fit', key: 'F', run: () => vp.fit() }, ...(vp.roll ? [{ label: '視角轉正', icon: 'rotate', run: () => vp.setRoll(0) }] : []), { label: '貼上', icon: 'copy', key: 'Ctrl+V', run: adv.paste }, { label: '全部顯示', icon: 'eye', run: () => commit(d => d.nodes.forEach(q => { q.visible = true; })) }]); return; }
   menu(at, [n?.type === 'sketch' && { label: '編輯草圖', icon: 'sketch', run: () => editSketch(n.id) }, n?.type === 'sketch' && { label: '擠出', icon: 'extrude', run: () => fromSketch('extrude', n.id) }, n && { label: '重新命名', icon: 'text', key: 'F2', run: () => rename(n.id) }, n && n.type !== 'sketch' && top && { label: '貼附到面或孔', icon: 'attach', run: cmd.attach }, top && ids.length > 0 && n?.type !== 'sketch' && { label: '微調位置', icon: 'move', run: () => setGz('translate') }, top && n?.type !== 'sketch' && { label: '自動組裝', icon: 'auto', run: cmd.auto }, top && (ids.length > 1 || n?.glue) && { label: ids.every(i => node(i).glue && node(i).glue === node(ids[0]).glue) ? '解除黏合' : '黏在一起', icon: 'glue', run: cmd.glue }, top && n?.type !== 'sketch' && relatedOf(ids).length > 0 && { label: `一起選取相關零件（${relatedOf(ids).length}）`, icon: 'select', run: () => select([...ids, ...relatedOf(ids)].map(id => ({ id }))) }, n && top && jointsOf(n.id).length > 0 && { label: `解除接合（${jointsOf(n.id).length}）`, icon: 'x', run: () => unjoin(n.id) },
-    { label: '縮放至選取', icon: 'fit', run: () => vp.fit(ids) }, { label: '原地複製一份', icon: 'copy', key: 'Ctrl+D', disabled: !top, run: duplicate }, { label: '複製到剪貼簿', icon: 'copy', key: 'Ctrl+C', disabled: !top, run: () => adv.copy(ids, subtree) }, n && canOff(n) && { label: n.off ? '啟用特徵' : '停用特徵', icon: 'eye', run: () => { commit(() => { if (n.off) delete node(n.id).off; else node(n.id).off = true; }); renderProps(); } }, { label: '顯示／隱藏', icon: 'eye', key: 'H', disabled: !top, run: toggleVis }, top && ids.some(isSolid) && { label: '輸出選取項目', icon: 'export', run: () => exportDlg(true) }, null,
+    { label: '縮放至選取', icon: 'fit', run: () => vp.fit(ids) }, { label: '複製一份', icon: 'copy', key: 'Ctrl+D', disabled: !top, run: duplicate }, { label: '複製到剪貼簿', icon: 'copy', key: 'Ctrl+C', disabled: !top, run: () => adv.copy(ids, subtree) }, n && canOff(n) && { label: n.off ? '啟用特徵' : '停用特徵', icon: 'eye', run: () => { commit(() => { if (n.off) delete node(n.id).off; else node(n.id).off = true; }); renderProps(); } }, { label: '顯示／隱藏', icon: 'eye', key: 'H', disabled: !top, run: toggleVis }, top && ids.some(isSolid) && { label: '輸出選取項目', icon: 'export', run: () => exportDlg(true) }, null,
     { label: '刪除', icon: 'trash', key: 'Del', run: () => remove(ids) }, n?.in?.length && { label: '刪除（含來源）', icon: 'trash', run: () => remove(ids, true) }].filter(x => x !== false && x !== undefined && x !== 0));
 }
 const toggleVis = () => { const ids = selIds(); commit(() => { const v = ids.some(i => node(i).visible === false); ids.forEach(i => { node(i).visible = v; }); }); };
@@ -900,7 +902,7 @@ async function aiDlg(tab = 'gen') {
 }
 
 function help(tab = 'all') {
-  const K = { 'Ctrl+S / O / N': '儲存、開啟、新增', 'Ctrl+Z / Y': '復原、重做', 'Ctrl+點選': '複選物件、面或邊', 'Shift+拖曳': '圈選，碰到的零件都會選取', N: '開關磁鐵（移動時自動吸附）', 空白鍵: '播放或暫停運動', G: '移動：滑鼠直接帶著零件走', R: '旋轉：滑鼠直接轉動零件', 'G / R 之後': 'X、Y、Z 鎖定軸向，數字輸入距離或角度，左鍵確定，右鍵取消', J: '接合兩個零件', C: '組裝檢查', M: '量測', K: '畫草圖', E: '擠出', P: '零件庫', F: '縮放至全部', '1 / 2 / 3 / 0': '前視、右視、上視、等角', '選面時按 Tab': '換到被擋住的面（Shift+Tab 往回），右鍵可從清單挑', '[ / ]': '視角平面旋轉 15°（加 Shift 轉 90°）', H: '顯示或隱藏', 'Ctrl+K': '指令搜尋', 'Ctrl+C / X / V': '複製、剪下、貼上（可跨專案）', 'Ctrl+D': '原地複製一份', F2: '重新命名', Del: '刪除', '↑ / ↓': '數值欄微調（Shift ×10、Alt ×0.1）' };
+  const K = { 'Ctrl+S / O / N': '儲存、開啟、新增', 'Ctrl+Z / Y': '復原、重做', 'Ctrl+點選': '複選物件、面或邊', 'Shift+拖曳': '圈選，碰到的零件都會選取', N: '開關磁鐵（移動時自動吸附）', 空白鍵: '播放或暫停運動', G: '移動：滑鼠直接帶著零件走', R: '旋轉：滑鼠直接轉動零件', 'G / R 之後': 'X、Y、Z 鎖定軸向，數字輸入距離或角度，左鍵確定，右鍵取消', J: '接合兩個零件', C: '組裝檢查', M: '量測', K: '畫草圖', E: '擠出', P: '零件庫', F: '縮放至全部', '1 / 2 / 3 / 0': '前視、右視、上視、等角', '選面時按 Tab': '換到被擋住的面（Shift+Tab 往回），右鍵可從清單挑', '[ / ]': '視角平面旋轉 15°（加 Shift 轉 90°）', H: '顯示或隱藏', 'Ctrl+K': '指令搜尋', 'Ctrl+C / X / V': '複製、剪下、貼上（可跨專案）', 'Ctrl+D': '複製一份，放在旁邊空位', F2: '重新命名', Del: '刪除', '↑ / ↓': '數值欄微調（Shift ×10、Alt ×0.1）' };
   const allGuide = [
     ['1. 基本體與 2D 草圖建模', [
       '基本體：直接從工具列放置方塊、圓柱，或點「更多」建立圓管、圓錐、球、圓環、稜柱、楔形與立體文字。',

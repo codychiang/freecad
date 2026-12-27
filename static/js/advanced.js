@@ -29,6 +29,7 @@ export function paste() {
     d.params.push(...c.params.filter(p => !have.has(p.name)));
     for (const n of c.nodes) { const top = clip.ids.includes(n.id); n.id = map[n.id]; if (n.glue) n.glue = n.glue + '-' + map[c.nodes[0].id]; n.in = (n.in || []).map(i => map[i]).filter(Boolean); if (n.p?.ref?.node) { if (map[n.p.ref.node]) n.p.ref.node = map[n.p.ref.node]; } for (const r of n.p?.refs || []) if (map[r.node]) r.node = map[r.node]; if (top) n.name = uniqueName(n.name); d.nodes.push(n); }
     if (c.joints?.length) d.joints = [...(d.joints || []), ...copyJoints(c.joints, map)];
+    (S.fresh ||= []).push(clip.ids.map(i => map[i])); // 重建後自動移到旁邊空位
   });
   select(clip.ids.map(i => ({ id: map[i] }))); toast(diff.length ? `已貼上。同名變數沿用目前專案的值：${diff.slice(0, 3).join('、')}` : '已貼上', 'ok');
 }
