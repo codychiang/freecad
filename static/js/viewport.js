@@ -447,6 +447,12 @@ export class Viewport {
     this.root.updateMatrixWorld(true); for (const o of [...this.hi.children, this.hovered]) if (o) o.matrixWorldNeedsUpdate = true; this.draw();
   }
   annotate(objs) { this.ann.clear(); objs.forEach(o => this.ann.add(o)); this.draw(); }
+  /** 移動時的對齊線；segs 為 [[起點, 終點]...]，空的就清除 */
+  guides(segs) {
+    if (!segs.length && !this.gl) return; if (this.gl) { this.scene.remove(this.gl); this.gl.geometry.dispose(); this.gl.material.dispose(); this.gl = null; }
+    if (segs.length) { this.gl = new LineSegments2(new LineSegmentsGeometry().setPositions(segs.flat(2)), new LineMaterial({ color: 0xff3d9a, linewidth: 2, depthTest: false, transparent: true })); this.gl.material.resolution.set(this.el.clientWidth, this.el.clientHeight); this.gl.renderOrder = 10; this.scene.add(this.gl); }
+    this.draw();
+  }
   line(a, b, color = 0xf08c2e) {
     const l = new LineSegments2(new LineSegmentsGeometry().setPositions([...a, ...b]), new LineMaterial({ color, linewidth: 2.5, depthTest: false, transparent: true })); l.material.resolution.set(this.el.clientWidth, this.el.clientHeight); l.renderOrder = 9; return l;
   }

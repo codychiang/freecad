@@ -444,6 +444,26 @@ def flow_startup(u):
     pg.click("#btn-home"); pg.wait_for_selector(".tile"); assert "選擇類別" in on()
 
 
+def flow_guides(u):
+    """移動時和其他零件的邊緣、中心對齊會吸住並畫出對齊線；放開或取消後消失；Alt 不吸"""
+    pg = u.pg; J = pg.evaluate; at = lambda *p: J(AT, list(p)); pos = lambda i=1: J("i=>EasyCAD.S.doc.nodes[i].pos", i); n = lambda: J("EasyCAD.vp.gl?EasyCAD.vp.gl.geometry.instanceCount:0"); say = lambda: pg.inner_text("#hint .say")
+    B = lambda i, l, w, h, p, **k: {"id": i, "type": "box", "name": {"a": "底板", "b": "小塊", "c": "方塊"}[i], "p": {"l": l, "w": w, "h": h}, "in": [], "pos": p, "rot": [0, 0, 0], **k}
+    def fresh(nodes): J("()=>{for(const k of ['soloMove','magnet','apart'])localStorage.removeItem(k)}"); J("d=>EasyCAD.load(d)", {"name": "x", "nodes": nodes}); settle(pg); u.fit(); J("EasyCAD.select([])")
+    def drag(p, q, stop, keys=()): pg.mouse.move(*p); [pg.keyboard.down(k) for k in keys]; pg.mouse.down(); [pg.mouse.move(p[0] + (q[0] - p[0]) * i / 8, p[1] + (q[1] - p[1]) * i / 8) for i in range(1, 9)]; pg.wait_for_timeout(150); r = stop(); pg.mouse.up(); [pg.keyboard.up(k) for k in keys]; settle(pg); assert n() == 0; return r
+    two = [B("a", 60, 50, 20, [0, 0, 0]), B("b", 20, 20, 10, [90, 60, 0])]
+    fresh(two); k, t = drag(at(90, 60, 10), at(90, .8, 10), lambda: (u.shot("guides"), n(), say())[1:]); assert k == 1 and "中心" in t and "底板" in t, (k, t); assert abs(pos()[1]) < .011 and pos()[2] == 0, pos()  # 中心對中心
+    fresh(two); k, t = drag(at(90, 60, 10), at(90, 15.7, 10), lambda: (n(), say())); assert k == 1 and "後緣" in t, (k, t); assert abs(pos()[1] - 15) < .011, pos()  # 後緣切齊
+    fresh(two); k = drag(at(90, 60, 10), at(90, 34, 10), n); assert k == 1 and abs(pos()[1] - 35) < .011, pos()  # 前緣對後緣
+    fresh(two); k = drag(at(90, 60, 10), at(90, 7.5, 10), n); assert k == 0 and abs(pos()[1] - 7.5) < .6, (k, pos())  # 沒對齊：沒有線
+    fresh(two); k, t = drag(at(90, 60, 10), at(90, .8, 10), lambda: (n(), say()), ["Alt"]); assert k >= 1 and "差" in t and .3 < pos()[1] < 1.4, (k, t, pos())  # Alt：顯示線，不吸
+    fresh(two); pg.click("#viewbar button[aria-label^='磁鐵']"); assert not J("EasyCAD.checks.adjust.magnet"); k, t = drag(at(90, 60, 10), at(90, .8, 10), lambda: (u.shot("guides-off"), n(), say())[1:]); assert k >= 1 and "差" in t and .3 < pos()[1] < 1.4, (k, t, pos())  # 磁鐵關閉：一樣顯示線，不吸
+    J("EasyCAD.checks.adjust.setMagnet(true)")
+    fresh(two); drag(at(90, 60, 10), at(90, .8, 10), lambda: pg.keyboard.press("Escape")); assert pos() == [90, 60, 0]
+    fresh(two + [B("c", 20, 20, 10, [90, -70, 0])]); k = drag(at(90, 60, 10), at(90.5, .8, 10), n); assert k == 4 and abs(pos()[0] - 90) < .011 and abs(pos()[1]) < .011, (k, pos())  # 兩個方向同時對齊
+    fresh(two); J("EasyCAD.vp.view([0,-1,0])"); pg.wait_for_timeout(600); a, b = at(90, 50, 5), at(90, 50, 15.3); k, t = drag(a, b, lambda: (n(), say())); assert k >= 1 and "上緣" in t and abs(pos()[2] - 10) < .011, (k, t, pos())  # 側視：高度也能對齊
+    pg.keyboard.press("Control+z"); settle(pg); assert pos() == [90, 60, 0]
+
+
 def flow_lastpick(u):
     """沒選零件就按移動或旋轉：用上一次選的；沒有上一次就用最後一個顯示的；按鈕、按住拖曳、G／R 都一樣"""
     pg = u.pg; J = pg.evaluate; sel = lambda: J("EasyCAD.S.sel.map(s=>s.id)"); blur = lambda: J("document.activeElement.blur()"); T3 = [dict(n, id=n["id"] + "9", glue=None) for n in THREE["nodes"]]

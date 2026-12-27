@@ -199,9 +199,42 @@ export class Adjust {
       if (Math.abs(e) < r) v.setComponent(j, v.getComponent(j) + e);
     }
   }
-  /** D 為滑鼠算出的平移；回傳吸附並避開其他零件後的變換。mask 為可動的軸，off 時不吸附，pass 時可以穿過 */
+  /** 平移 v 後的範圍，以及附近零件的範圍（最多 12 件），用來找對齊 */
+  around(v) {
+    const s = this.st, ax = [0, 1, 2], e = (k, g) => new T.Vector3().setComponent(k, g); s.me ??= new T.Box3(new T.Vector3(...ax.map(k => this.low(e(k, 1)))), new T.Vector3(...ax.map(k => -this.low(e(k, -1)))));
+    s.byId ??= [...new Map(s.others.map(q => [q.x.id, q.b]))].map(([id, b]) => ({ id, b, its: s.others.filter(q => q.x.id === id).map(q => q.x) })); const me = s.me.clone().translate(v), gap = b => Math.hypot(...ax.map(k => Math.max(0, b.min.getComponent(k) - me.max.getComponent(k), me.min.getComponent(k) - b.max.getComponent(k))));
+    const near = s.byId.map(q => ({ q, d: gap(q.b) })).sort((a, b) => a.d - b.d).slice(0, 12); for (const { q } of near) q.box ??= q.its.reduce((b, x) => b.union(this.sides(x).box), new T.Box3()); return { me, near };
+  }
+  /** 可以對齊的軸：能動、沒被貼住的面固定；沿水平面移動時不看高度 */
+  loose(mask) { const s = this.st, z = Math.abs(s.D.elements[14]) > 1e-6, f = s.face ? [s.face, ...(s.face.also || [])] : []; return [0, 1, 2].filter(k => mask[k] && (k < 2 || z) && !f.some(g => Math.abs(g.n.getComponent(k)) > 1e-3)); }
+  /** 邊緣對邊緣、中心對中心，差幾個像素就吸過去 */
+  line(v, mask) {
+    const s = this.st, { me, near } = this.around(v), r = this.vp.pxSize(s.c.clone().add(v)) * 7;
+    for (const k of this.loose(mask)) {
+      const a = me.min.getComponent(k), b = me.max.getComponent(k); let best = null;
+      for (const { q } of near) { const l = q.box.min.getComponent(k), h = q.box.max.getComponent(k); for (const e of [(l + h - a - b) / 2, l - a, h - b, h - a, l - b]) if (Math.abs(e) < r && (best === null || Math.abs(e) < Math.abs(best) - 1e-4)) best = e; }
+      if (best !== null) v.setComponent(k, v.getComponent(k) + best);
+    }
+    return v;
+  }
+  /** 畫出目前對齊的線：每條穿過兩件零件，同一條線只畫最近的一件。不吸附時（磁鐵關閉、按著 Alt）靠近幾個像素就先畫，並寫出還差多少。回傳說明文字 */
+  aligned(v, mask) {
+    const s = this.st, { me, near } = this.around(v), px = this.vp.pxSize(s.c.clone().add(v)), tol = s.off || !this.magnet ? Math.max(0.02, px * 6) : 0.02, segs = [], text = [], C = (b, k, i) => i === 1 ? (b.min.getComponent(k) + b.max.getComponent(k)) / 2 : (i ? b.max : b.min).getComponent(k);
+    for (const k of this.loose(mask)) for (const i of [1, 0, 2]) {
+      const at = C(me, k, i), t = near.flatMap(({ q }) => (i === 1 ? [1] : [0, 2]).map(j => ({ q, j, e: Math.abs(C(q.box, k, j) - at) }))).filter(t => t.e < tol).sort((a, b) => Math.abs(a.e - b.e) < 0.02 ? 0 : a.e - b.e)[0]; if (!t) continue; const w = C(t.q.box, k, t.j);
+      const o = [0, 1, 2].filter(j => j !== k), gap = j => Math.max(C(t.q.box, j, 0) - C(me, j, 2), C(me, j, 0) - C(t.q.box, j, 2)), m = gap(o[0]) >= gap(o[1]) ? o[0] : o[1], n = o.find(j => j !== m), p = new T.Vector3().setComponent(k, w).setComponent(n, n === 2 ? C(me, n, 0) : C(me, n, 1)), z = p.clone();
+      p.setComponent(m, Math.min(C(me, m, 0), C(t.q.box, m, 0)) - px * 14); z.setComponent(m, Math.max(C(me, m, 2), C(t.q.box, m, 2)) + px * 14); segs.push([p.toArray(), z.toArray()]);
+      const side = i === 1 ? '中心' : [['左', '右'], ['前', '後'], ['下', '上']][k][t.j ? 1 : 0] + '緣', l = `「${node(rootOf(t.q.id))?.name ?? ''}」${side}` + (t.e < 0.02 ? '' : `（差 ${r4(Math.round(t.e * 100) / 100)} mm）`); if (!text.includes(l)) text.push(l);
+    }
+    const key = JSON.stringify(segs); if (key !== s.seg) { s.seg = key; this.vp.guides(segs); } return text.length ? '對齊 ' + text.slice(0, 2).join('、') : '';
+  }
+  /** 吸附、對齊、避開其他零件，並畫出對齊線 */
   stick(D, at, mask = [1, 1, 1], off = false, pass = false) {
-    const s = this.st; if (!s) return D; s.pass = pass; const E = this.pull(D, at, mask, off); s.block = null; if (pass) return E;
+    const s = this.st; if (!s) return D; const E = this.settle(D, at, mask, off, pass), t = this.aligned(new T.Vector3().setFromMatrixPosition(E), mask); if (t && !s.block && !s.used && !s.warn) this.say([this.stuck() && `已吸附：${this.stuck()}`, t].filter(Boolean).join('；')); return E;
+  }
+  /** D 為滑鼠算出的平移；回傳吸附並避開其他零件後的變換。mask 為可動的軸，off 時不吸附，pass 時可以穿過 */
+  settle(D, at, mask, off, pass) {
+    const s = this.st; s.pass = pass; let E = this.pull(D, at, mask, off); s.block = null; if (!off && this.magnet && !s.used) E = new T.Matrix4().makeTranslation(this.line(new T.Vector3().setFromMatrixPosition(E), mask)); if (pass) return E;
     const but = s.used?.with, v = new T.Vector3().setFromMatrixPosition(E), snapped = s.face || s.used; let p = this.clear(v.clone(), mask, but), id = s.block;
     if (id && snapped) { const w = new T.Vector3().setFromMatrixPosition(D); p = this.clear(w, mask); id = s.block; s.face = s.used = null; this.vp.hover(null); } if (!id) { if (snapped && !s.face && !s.used) this.say(''); return p.equals(v) ? E : new T.Matrix4().makeTranslation(p); }
     this.say(`被「${node(rootOf(id))?.name ?? ''}」擋住，不能重疊；按住 Alt 可穿過`, true); return new T.Matrix4().makeTranslation(p);
@@ -247,7 +280,7 @@ export class Adjust {
     this.moveBy(D, s.all, s.main, q?.motion); const to = q?.with || (f && rootOf(f.h.item.id));
     if (t) toast(`已吸附：${t}`, 'ok', s.main && to && node(to) && !(node(s.main).glue && node(s.main).glue === node(to).glue) ? { label: '黏在一起', run: () => glue([s.main, to]) } : undefined); else if (warn) toast(warn, 'err');
   }
-  stop() { this.st = null; this.vp.hover(null); this.say(''); }
+  stop() { this.st = null; this.vp.guides([]); this.vp.hover(null); this.say(''); }
   say(t, bad) { for (const e of document.querySelectorAll('#adjust-box .say,#hint .say')) { e.textContent = t; e.classList.toggle('bad', !!bad); } }
 
   // ---------- 微調 ----------
