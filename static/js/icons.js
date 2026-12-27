@@ -35,6 +35,7 @@ const P = {
   rotate: '<path d="M19.500 12a7.500 7.500 0 11-2.500-5.600M17.500 2.500v4.200h-4.200"/>',
   auto: '<circle cx="8.500" cy="14.500" r="5"/><circle cx="8.500" cy="14.500" r="1.500"/><circle class="a" cx="17" cy="7" r="3.500"/><path class="a" d="M17 2v1.500M17 10.500V12M12 7h1.500M20.500 7H22"/><path d="M8.500 8v1.500M8.500 19.500V21M2 14.500h1.500M13.500 14.500H15"/>',
   boxsel: '<path d="M4 8V4h4M16 4h4v4M20 16v4h-4M8 20H4v-4M11 4h2M11 20h2M4 11v2M20 11v2"/><path class="a" d="M9 9h6v6H9z"/>',
+  solid: '<path d="M3 7h8v10H3z"/><path class="a" d="M13 7h8v10h-8z"/>',
   magnet: '<path d="M6 11v2a6 6 0 0012 0v-2h-4v2a2 2 0 01-4 0v-2z"/><path class="a" d="M6 8h4M14 8h4M8 5V2.500M16 5V2.500M12 5V3"/>',
   glue: '<path d="M5 4v8a7 7 0 0014 0V4h-4.500v8a2.500 2.500 0 01-5 0V4z"/><path class="a" d="M5 8h4.500M14.500 8H19"/>',
   attach: '<path d="M4 18l8 3 8-3-8-3z"/><path class="a" d="M12 3v9M9 9l3 3 3-3"/>',

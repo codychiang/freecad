@@ -234,7 +234,7 @@ def flow_boxsel(u):
 
 def flow_axistips(u):
     """3D 座標軸上的單、雙箭頭：一格與五格、按住連續、一次復原、多選、轉視角跟著走"""
-    pg = u.pg; J = pg.evaluate; pos = lambda i=1: J("i=>EasyCAD.S.doc.nodes[i].pos", i); tip = lambda t: pg.locator(f"#axis-tips button[aria-label='{t} 格']"); J("()=>['soloMove','nudge'].forEach(k=>localStorage.removeItem(k))")
+    pg = u.pg; J = pg.evaluate; pos = lambda i=1: J("i=>EasyCAD.S.doc.nodes[i].pos", i); tip = lambda t: pg.locator(f"#axis-tips button[aria-label='{t} 格']"); J("()=>['soloMove','nudge'].forEach(k=>localStorage.removeItem(k))"); J("EasyCAD.checks.adjust.setApart(false)")
     J("d=>EasyCAD.load(d)", THREE); settle(pg); u.fit(); J("EasyCAD.select([{id:'b'}])"); assert not pg.is_visible("#axis-tips"); pg.click("#viewbar button[aria-label^='移動（G）']"); settle(pg); assert pg.locator("#axis-tips button:visible").count() == 12; pg.mouse.move(700, 790); pg.wait_for_timeout(100); u.shot("axistips")
     at = lambda t: (lambda b: (b["x"] + b["width"] / 2, b["y"] + b["height"] / 2))(tip(t).bounding_box()); o = J(AT, [70, 0, 0])
     for k, a in enumerate("XYZ"):  # 箭頭在該軸的方向上，雙箭頭在外側
@@ -337,6 +337,34 @@ def flow_magnear(u):
     # 3D 座標軸拖曳：游標在箭頭上，不在對方面上
     J("d=>EasyCAD.load(d)", THREE); settle(pg); u.fit(); J("EasyCAD.select([{id:'b'}])"); pg.click("#viewbar button[aria-label^='移動（G）']"); settle(pg); k = J("EasyCAD.vp.pxSize(EasyCAD.vp.proxy.position)"); p, q = at(70 + 55 * k, 0, 0), at(70 + 55 * k - 26, 0, 0)
     pg.mouse.move(*p); pg.wait_for_timeout(100); pg.mouse.down(); pg.mouse.move(*q, steps=8); pg.wait_for_timeout(350); a = live(); u.shot("magnear-axis"); pg.mouse.up(); settle(pg); pg.wait_for_timeout(150); assert a[0] == 30 == live()[0] and a[1:3] == [-10, 0], (a, live())
+
+
+def flow_solid(u):
+    """移動時不能和其他零件重疊：拖曳、鎖軸、箭頭、方向鍵都停在表面；孔裡可以進去；Alt 與取消勾選可穿過；原本重疊的可拉開"""
+    pg = u.pg; J = pg.evaluate; at = lambda *p: J(AT, list(p)); live = lambda i="b": J("i=>{const b=EasyCAD.vp.box([i]);return [...b.min.toArray(),...b.max.toArray()].map(v=>+v.toFixed(3))}", i); blur = lambda: J("document.activeElement.blur()"); say = lambda: pg.inner_text("#hint .say")
+    box = lambda i, l, w, h, p: {"id": i, "type": "box", "name": i, "p": {"l": l, "w": w, "h": h}, "in": [], "pos": p, "rot": [0, 0, 0]}; cyl = lambda i, d, h, p: {"id": i, "type": "cylinder", "name": i, "p": {"d": d, "h": h}, "in": [], "pos": p, "rot": [0, 0, 0]}
+    def fresh(ids, ns, mag=False): pg.keyboard.press("Escape"); J("m=>{localStorage.removeItem('soloMove');const A=EasyCAD.checks.adjust;A.magnet=m;A.apart=true}", mag); J("d=>EasyCAD.load(d)", {"name": "x", "nodes": ns}); settle(pg); u.fit(); J("l=>EasyCAD.select(l.map(id=>({id})))", ids); blur()
+    def drag(frm, to, key=""): pg.mouse.move(*at(*frm)); pg.keyboard.press("g"); (pg.keyboard.press(key) if key else 0); pg.mouse.move(*at(*to), steps=10); pg.wait_for_timeout(250)
+    def drop(): pg.mouse.down(); pg.mouse.up(); settle(pg); pg.wait_for_timeout(150)
+    AB = [box("a", 60, 50, 20, [0, 0, 0]), box("b", 20, 20, 10, [70, 0, 0]), box("c", 20, 20, 10, [100, 0, 0])]
+    for m in (False, True):  # 磁鐵開或關都不能插進去
+        fresh(["b"], AB, m); drag((70, 0, 0), (15, 0, 0), "x"); a = live(); assert a[0] == 30 and a[1:3] == [-10, 0], a; assert m or "擋住" in say(), say(); drop(); assert live() == a, live()
+    fresh(["b"], AB); drag((70, 0, 5), (20, 18, 5)); a = live(); assert a[0] == 30 and a[1] > 2, a; u.shot("solid"); pg.keyboard.press("Escape")  # 沿著表面滑
+    fresh(["b"], AB); drag((70, 0, 5), (-70, 0, 5)); a = live(); assert a[3] < -30, a; pg.keyboard.press("Escape")  # 另一邊有空位就能過去
+    fresh(["b"], AB); drag((70, 0, 5), (20, 0, 5)); pg.keyboard.down("Alt"); pg.mouse.move(*at(19, 0, 5)); pg.wait_for_timeout(100); assert live()[0] < 20, live(); drop(); pg.keyboard.up("Alt"); a = live(); assert a[0] < 20; blur(); drag((19, 0, 5), (24, 0, 5)); assert live()[0] > a[0] + 3, live(); pg.keyboard.press("Escape")  # 原本就重疊的可以移動
+    fresh(["b", "c"], [*AB, box("e", 20, 60, 10, [140, 0, 0])]); drag((70, 0, 0), (110, 0, 0), "x"); assert live("c")[3] == 130 and live()[0] == 80, (live(), live("c")); pg.keyboard.press("Escape")  # 圈選多件一起停
+    fresh(["b"], AB); pg.click("#viewbar button[aria-label^='移動（G）']"); settle(pg)
+    for _ in range(8): pg.click("#adjust-box button[aria-label='X 移動減 5 格']")
+    settle(pg); assert live()[0] == 30 and J("EasyCAD.S.doc.nodes[1].pos") == [40, 0, 0] and "碰到" in pg.inner_text("#adjust-box .say"), live(); blur(); J("EasyCAD.vp.view([0,-1,0])"); pg.wait_for_timeout(500); pg.keyboard.press("ArrowLeft"); settle(pg); assert live()[0] == 30; pg.keyboard.press("ArrowRight"); settle(pg); assert live()[0] == 31
+    pg.uncheck("#adjust-box label:has-text('不可重疊') input"); blur(); pg.keyboard.press("Shift+ArrowLeft"); settle(pg); assert live()[0] == 26; pg.check("#adjust-box label:has-text('不可重疊') input")
+    S = "#viewbar button[aria-label^='不可重疊']"; on = lambda: [J("EasyCAD.checks.adjust.apart"), pg.get_attribute(S, "aria-pressed"), J("localStorage.getItem('apart')")]  # 工具列開關與面板同步
+    J("localStorage.removeItem('apart')"); pg.click(S); assert on() == [False, "false", "false"] and not pg.is_checked("#adjust-box label:has-text('不可重疊') input"); blur(); pg.keyboard.press("o"); assert on() == [True, "true", "true"] and pg.is_checked("#adjust-box label:has-text('不可重疊') input"); u.shot("solid-toggle")
+    H = [box("p", 60, 60, 10, [0, 0, 0]), cyl("q", 8, 40, [0, 0, -10]), {"id": "a", "type": "cut", "name": "孔板", "p": {}, "in": ["p", "q"], "pos": [0, 0, 0], "rot": [0, 0, 0]}, cyl("b", 8, 30, [0, 0, 15]), cyl("t", 9, 30, [0, 0, 60])]
+    for i, z in (("b", 0), ("t", 10)):  # 同直徑的軸可以插進孔，太粗的停在孔口
+        fresh([i], H); pg.click("#viewbar button[aria-label^='移動（G）']") if not pg.is_visible("#adjust-box") else 0; settle(pg); (J("EasyCAD.S.doc.nodes[3].visible=false") if i == "t" else 0)
+        if i == "t": J("(()=>{const d=JSON.parse(JSON.stringify(EasyCAD.S.doc));d.nodes=d.nodes.filter(n=>n.id!=='b');EasyCAD.load(d)})()"); settle(pg); J("EasyCAD.select([{id:'t'}])"); settle(pg)
+        for _ in range(3 if i == "b" else 11): pg.click("#adjust-box button[aria-label='Z 移動減 5 格']")
+        settle(pg); assert near(live(i)[2], z, .02), (i, live(i))
 
 
 def flow_place(u):

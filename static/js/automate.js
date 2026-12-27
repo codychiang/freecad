@@ -3,6 +3,7 @@ import { h, ic, toast, modal } from './ui.js';
 import { S, api, apiJson, node, roots, rootOf, consumed, commit, building, select } from './store.js';
 import { T } from './viewport.js';
 import { withProgress } from './progress.js';
+import { clash } from './collide.js';
 
 const r4 = v => { const r = Math.round(v * 1e4) / 1e4; return Object.is(r, -0) ? 0 : r; };
 const isNum = v => v !== '' && !isNaN(+(v ?? 0));
@@ -63,7 +64,7 @@ export function freeSpot(me, others, gap = 10) {
 export class Adjust {
   /** ctx: {vp, placeOf, renderProps, gizmo():目前模式, picked():選取的頂層零件 id, sync(), box} */
   constructor(ctx) {
-    Object.assign(this, ctx, { step: load('nudge', 1), ang: load('nudgeA', 15), magnet: load('magnet', true), solo: load('soloMove', true), held: new Set(), st: null });
+    Object.assign(this, ctx, { step: load('nudge', 1), ang: load('nudgeA', 15), magnet: load('magnet', true), solo: load('soloMove', true), apart: load('apart', true), held: new Set(), st: null });
     this.box.id = 'adjust-box'; this.box.hidden = true; addEventListener('blur', () => this.halt?.()); this.initTips();
   }
   /** 整組黏合件；接合、貼附與修正用 */
@@ -92,11 +93,39 @@ export class Adjust {
   drop(id, M) { const l = this.loc(id); if (!l) return; commit(() => this.shift(this.ids(id).map(i => [i, M.clone().multiply(l.clone().invert())]))); this.renderProps(); }
 
   // ---------- 磁鐵：移動途中就吸住 ----------
+  setApart(v) { this.apart = v; keep('apart', v); this.key = null; this.sync(); }
   setMagnet(v) { this.magnet = v; keep('magnet', v); this.sync(); }
   /** 開始移動：ids 為選取的零件，all 為實際會動的，at 為游標位置，redo 在吸附結果晚到時重畫 */
   begin(ids, all, at, redo) {
-    const s = this.st = { main: ids.length === 1 ? ids[0] : null, all, redo, its: this.vp.items.filter(x => x.mesh && all.includes(x.id)), c: this.vp.box(all).getCenter(new T.Vector3()), low: new Map(), lock: null, face: null, busy: false }; s.l = s.main && this.loc(s.main); s.b0 = this.vp.box(all); s.sides = new Map(); const z = this.vp.box(all).getSize(new T.Vector3()); s.foot = n => Math.abs(n.x) * z.y * z.z + Math.abs(n.y) * z.x * z.z + Math.abs(n.z) * z.x * z.y;
+    const s = this.body(all, { main: ids.length === 1 ? ids[0] : null, redo, lock: null, face: null, busy: false }); s.l = s.main && this.loc(s.main); const z = this.vp.box(all).getSize(new T.Vector3()); s.foot = n => Math.abs(n.x) * z.y * z.z + Math.abs(n.y) * z.x * z.z + Math.abs(n.z) * z.x * z.y;
     const f = this.flat(this.vp.under(at, all)); if (f && Math.abs(this.low(f.n) - f.w) < 0.05) s.rest = f; // 本來就貼在這個面上：沿面滑動，不跳到游標中央
+  }
+  /** 移動中的零件；start 為畫面位置之外已經移動的量 */
+  body(all, more, start = new T.Vector3()) {
+    const s = this.st = { all, its: this.vp.items.filter(x => x.mesh && all.includes(x.id)), b0: this.vp.box(all), low: new Map(), sides: new Map(), good: start.clone(), ...more }; s.c = s.b0.getCenter(new T.Vector3());
+    s.others = this.vp.items.filter(x => x.mesh && !x.ghost && x.kind !== 'sketch' && !all.includes(x.id)).map(x => ({ x, b: this.vp.box([x.id]) })); s.own = s.its.map(x => ({ x, b: new T.Box3(new T.Vector3(...x.d.bbox[0]), new T.Vector3(...x.d.bbox[1])).applyMatrix4(x.m) }));
+    s.free = new Set(); if (this.apart) for (let q; (q = this.bump(start));) s.free.add(q); return s; // 一開始就重疊的（咬合、緊配合、要挖洞的）不擋，分開後才算
+  }
+  /** 平移 v 時會穿進哪個零件；沒有就回傳 undefined。but 為正在對準的零件，可容許緊配合 */
+  bump(v, but) {
+    const s = this.st, ok = q => q.x.id !== but && !s.free.has(q);
+    if (s.near && ok(s.near) && this.into(s.near, v)) return s.near; // 上一次擋住的先查，通常還是它
+    return s.others.find(q => q !== s.near && ok(q) && this.into(q, v) && (s.near = q));
+  }
+  into(q, v) {
+    const D = new T.Matrix4().makeTranslation(v), b = q.b;
+    return this.st.own.some(({ x, b: a }) => !['x', 'y', 'z'].some(k => Math.min(a.max[k] + v[k], b.max[k]) - Math.max(a.min[k] + v[k], b.min[k]) < 0.05) && clash(x.d.g, q.x.d.g, q.x.m.clone().invert().multiply(D).multiply(x.m)));
+  }
+  /** 不穿進其他零件的平移：從上一個可行位置朝 v 走到碰到為止，再沿著表面滑 */
+  clear(v, mask, but) {
+    const s = this.st; s.block = null; if (!this.apart) { s.good.copy(v); return v; }
+    for (const q of s.free) if (!this.into(q, v)) s.free.delete(q);
+    const hit = this.bump(v, but); if (!hit) { s.good.copy(v); return v; } s.block = hit.x.id;
+    const p = s.good.clone(); for (let k = 0; k < 3; k++) if (!mask[k]) p.setComponent(k, v.getComponent(k)); if (!mask.every(Boolean) && this.bump(p, but)) p.copy(s.good);
+    const go = to => { if (p.distanceTo(to) < 0.01) return; if (!this.bump(to, but)) { p.copy(to); return; } let a = 0, b = 1; const o = p.clone(), n = Math.min(12, Math.ceil(Math.log2(o.distanceTo(to) / 0.05))); for (let i = 0; i < n; i++) { const m = (a + b) / 2; if (this.bump(o.clone().lerp(to, m), but)) b = m; else a = m; } p.copy(o.lerp(to, a)); };
+    go(v); for (const k of [0, 1, 2].filter(k => mask[k]).sort((a, b) => Math.abs(v.getComponent(b) - p.getComponent(b)) - Math.abs(v.getComponent(a) - p.getComponent(a)))) go(p.clone().setComponent(k, v.getComponent(k)));
+    const done = [], w = p.clone(); for (let f; done.length < 3 && (f = this.close(w, mask, 0.2, done));) done.push(f); if (!this.bump(w, but)) p.copy(w); // 剛好貼齊平面
+    s.good.copy(p); return p;
   }
   /** 平面的世界法向與位置；不是平面時為 null */
   flat(h) {
@@ -155,9 +184,15 @@ export class Adjust {
       if (Math.abs(e) < r) v.setComponent(j, v.getComponent(j) + e);
     }
   }
-  /** D 為滑鼠算出的平移；回傳吸附後的變換。mask 為可動的軸，off 時不吸附 */
-  stick(D, at, mask = [1, 1, 1], off = false) {
-    const s = this.st; if (!s) return D; Object.assign(s, { D, at, mask, off }); const full = mask.every(Boolean), v = new T.Vector3().setFromMatrixPosition(D); s.face = s.used = null;
+  /** D 為滑鼠算出的平移；回傳吸附並避開其他零件後的變換。mask 為可動的軸，off 時不吸附，pass 時可以穿過 */
+  stick(D, at, mask = [1, 1, 1], off = false, pass = false) {
+    const s = this.st; if (!s) return D; s.pass = pass; const E = this.pull(D, at, mask, off); s.block = null; if (pass) return E;
+    const but = s.used?.with, v = new T.Vector3().setFromMatrixPosition(E), snapped = s.face || s.used; let p = this.clear(v.clone(), mask, but), id = s.block;
+    if (id && snapped) { const w = new T.Vector3().setFromMatrixPosition(D); p = this.clear(w, mask); id = s.block; s.face = s.used = null; this.vp.hover(null); } if (!id) { if (snapped && !s.face && !s.used) this.say(''); return p.equals(v) ? E : new T.Matrix4().makeTranslation(p); }
+    this.say(`被「${node(rootOf(id))?.name ?? ''}」擋住，不能重疊；按住 Alt 可穿過`, true); return new T.Matrix4().makeTranslation(p);
+  }
+  pull(D, at, mask, off) {
+    const s = this.st; Object.assign(s, { D, at, mask, off }); const full = mask.every(Boolean), v = new T.Vector3().setFromMatrixPosition(D); s.face = s.used = null;
     if (off || !this.magnet) { s.lock = s.want = s.warn = null; this.vp.hover(null); this.say(''); return D; }
     let f = this.over(at); const R = Math.min(25, Math.max(1, this.vp.pxSize(s.c.clone().add(v)) * 32));
     if (f && full && Math.abs(f.n.z) < 0.7) { const g = this.close(v.clone(), mask, R); if (g && g.n.dot(f.n) > 0.9999 && g.h.item === f.h.item) f = null; } // 從旁邊靠過去：保留原本的高度與前後位置
@@ -193,7 +228,7 @@ export class Adjust {
   /** 放開：等還沒算完的結果，再以最後的位置套用 */
   async finish() {
     const s = this.st; if (!s) return; s.end = true; const doc = S.doc; for (let i = 0; s.busy && i < 150; i++) await wait(10);
-    if (this.st !== s) return; const D = s.D && this.stick(s.D, s.at, s.mask, s.off), q = s.used, f = s.face, t = D && this.stuck(), warn = !t && s.warn; this.stop(); if (!D || S.doc !== doc || s.all.some(i => !node(i))) return;
+    if (this.st !== s) return; const D = s.D && this.stick(s.D, s.at, s.mask, s.off, s.pass), q = s.used, f = s.face, t = D && this.stuck(), warn = !t && s.warn; this.stop(); if (!D || S.doc !== doc || s.all.some(i => !node(i))) return;
     this.moveBy(D, s.all, s.main, q?.motion); const to = q?.with || (f && rootOf(f.h.item.id));
     if (t) toast(`已吸附：${t}`, 'ok', s.main && to && node(to) && !(node(s.main).glue && node(s.main).glue === node(to).glue) ? { label: '黏在一起', run: () => glue([s.main, to]) } : undefined); else if (warn) toast(warn, 'err');
   }
@@ -201,7 +236,13 @@ export class Adjust {
   say(t, bad) { for (const e of document.querySelectorAll('#adjust-box .say,#hint .say')) { e.textContent = t; e.classList.toggle('bad', !!bad); } }
 
   // ---------- 微調 ----------
-  nudge(k, s) { const ids = this.picked(); if (!ids.length) return; const v = [0, 0, 0], all = this.own(ids); v[k] = s; this.hold(all); translate(all, v, 'nudge' + ids); this.renderProps(); }
+  nudge(k, s) { const ids = this.picked(); if (!ids.length) return; const v = [0, 0, 0], all = this.own(ids); v[k] = this.room(all, k, s); this.hold(all); if (v[k]) translate(all, v, 'nudge' + ids); this.renderProps(); if (v[k] !== s) this.say(this.stop1 || ''); }
+  /** 沿 k 軸走 s 會碰到別的零件時，只走到剛好貼著 */
+  room(all, k, s) {
+    if (!this.apart || this.st || all.some(i => !this.loc(i))) return s; const n = node(all[0]), l = this.loc(all[0]), at = this.placeOf(l).pos, o = new T.Vector3(...[0, 1, 2].map(j => isNum(n.pos?.[j]) ? +(n.pos?.[j] ?? 0) - at[j] : 0)); // 上一格還沒重建完時，畫面位置會落後
+    this.body(all, {}, o); const t = o.clone().setComponent(k, o.getComponent(k) + s), p = this.clear(t, [0, 1, 2].map(j => +(j === k))), id = this.st.block; this.st = null; if (!id) return s;
+    this.stop1 = `碰到「${node(rootOf(id))?.name ?? ''}」，不能重疊`; const d = r4(p.getComponent(k) - o.getComponent(k)); return Math.abs(d) < 0.02 || d * s < 0 ? 0 : d;
+  }
   /** 方向鍵：依目前視角決定左右與前後 */
   arrow(key, e) {
     const s = r4(this.step * (e.shiftKey ? 5 : e.altKey ? 0.1 : 1)); if (key === 'pageup' || key === 'pagedown') return this.nudge(2, key === 'pageup' ? s : -s);
@@ -261,6 +302,7 @@ export class Adjust {
       h('div', { class: 'nl' }, '旋轉，每格', sel(this.ang, [0.5, 1, 5, 15, 45, 90], '°', v => { this.ang = v; keep('nudgeA', v); })), h('div', { class: 'ng' }, ['X', 'Y', 'Z'].map((l, k) => row(l, k, '旋轉', (i, s) => this.turn(i, s * this.ang)))),
       h('div', { class: 'orbit', hidden: true }),
       ids.length === 1 && g > 0 && h('div', { class: 'nl' }, `和 ${g} 件黏在一起`, h('button', { class: 'btn sm', onclick: () => { unglue([n.id]); this.update(); } }, '解除')),
+      h('label', { class: 'nl solid', title: '移動時碰到其他零件就停住；要挖洞或刻意重疊時取消勾選' }, '不可重疊其他零件', h('input', { type: 'checkbox', checked: this.apart, onchange: e => this.setApart(e.target.checked) })),
       h('p', { class: 'say', role: 'status' }), h('p', { class: 'note' }, '‹ › 一格，« » 五格，按住連續。方向鍵也可移動，PageUp／PageDown 升降，Shift 五格、Alt 0.1 格。')].filter(Boolean));
   }
   async findMesh(n) {
