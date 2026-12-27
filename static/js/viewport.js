@@ -287,7 +287,7 @@ export class Viewport {
     c.addEventListener('pointerup', e => { if (!p || e.button) return; e.stopImmediatePropagation(); const { k, s, held } = p; stop(); try { c.releasePointerCapture(e.pointerId); } catch { /* 已放開 */ } if (!held) this.cb.gizmoStep(k, s); }, true);
     c.addEventListener('pointercancel', stop, true); addEventListener('blur', stop);
   }
-  /** 按住已選取的零件拖曳就移動；沒拖動則照常當成點選。其他情況留給轉視角 */
+  /** 按住零件拖曳就移動；沒拖動則照常當成點選。其他情況留給轉視角 */
   partInit(c) {
     let p = null;
     c.addEventListener('pointerdown', e => {

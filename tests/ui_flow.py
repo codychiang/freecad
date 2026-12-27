@@ -406,7 +406,7 @@ def flow_tour(u):
 
 
 def flow_partdrag(u):
-    """按住已選取的零件拖曳＝移動；空白處、沒選取、選到邊、鎖定時＝轉視角；單擊仍是選取"""
+    """按住零件拖曳＝移動，不必先選；空白處、選到邊、鎖定時＝轉視角；單擊仍是選取"""
     pg = u.pg; J = pg.evaluate; at = lambda *p: J(AT, list(p)); cam = lambda: J("[...EasyCAD.vp.cam.matrixWorld.elements].map(v=>+v.toFixed(4))"); pos = lambda: J("EasyCAD.S.doc.nodes.map(n=>n.pos)"); sel = lambda: J("EasyCAD.S.sel.map(s=>s.id)"); P0 = [[0, 0, 0], [70, 0, 0], [110, 0, 0]]
     def fresh(*ids): J("()=>{for(const k of ['soloMove','magnet','solid'])localStorage.removeItem(k)}"); J("d=>EasyCAD.load(d)", THREE); settle(pg); u.fit(); J("l=>EasyCAD.select(l.map(id=>({id})))", list(ids)); settle(pg)
     def drag(p, q, btn="left", stop=None):
@@ -417,15 +417,17 @@ def flow_partdrag(u):
     assert cam() == c and abs(q[1][0] - 70) < 1.5 and abs(q[1][1] + 45) < 1.5 and q[1][2] == 0 and q[0] == P0[0] and q[2] == P0[2], q  # 抓住的點跟著滑鼠、高度不變、只動選到的
     assert sel() == ["b"] and not J("!!EasyCAD.grab.on"); pg.keyboard.press("Control+z"); settle(pg); assert pos() == P0  # 一步復原
     fresh("b", "c"); a = at(110, 0, 10); drag(a, at(110, -40, 10)); q = pos(); assert abs(q[1][1] - q[2][1]) < .01 and q[1][1] < -35 and q[2][0] - q[1][0] == 40, q  # 多件一起
-    fresh("b"); c = cam(); a = at(110, 0, 10); drag(a, (a[0] + 60, a[1] + 20)); assert pos() == P0 and cam() != c and sel() == ["b"]  # 沒選取的零件：轉視角
+    for pre in ((), ("b",), ("a", "b")):  # 還沒選的零件：一按住就選起來一起拖走，其他零件不動
+        fresh(*pre); c = cam(); drag(at(110, 0, 10), at(110, -40, 10)); q = pos(); assert sel() == ["c"] and cam() == c and q[:2] == P0[:2] and abs(q[2][1] + 40) < 1.5, (pre, q, sel()); pg.keyboard.press("Control+z"); settle(pg); assert pos() == P0
+    fresh(); drag(at(110, 0, 10), at(110, -40, 10), stop=lambda: pg.keyboard.press("Escape")); assert pos() == P0
     fresh("b"); c = cam(); a = at(30, -60, 0); drag(a, (a[0] + 60, a[1] - 30)); assert pos() == P0 and cam() != c  # 空白處
     fresh("b"); c = cam(); a = at(70, 0, 10); drag(a, (a[0] + 60, a[1] + 20), "middle"); assert pos() == P0 and cam() != c  # 中鍵
     fresh("b"); a = at(70, 0, 10); drag(a, at(70, -45, 10), stop=lambda: pg.keyboard.press("Escape")); assert pos() == P0 and not J("!!EasyCAD.grab.on")  # 取消
     fresh("b"); c = cam(); a = at(70, 0, 10); pg.mouse.click(*a); settle(pg); assert sel() == ["b"] and pos() == P0 and cam() == c and J("EasyCAD.S.sel[0].sub.kind") == "face"  # 單擊仍能選面
     drag(a, at(70, -45, 10)); assert pos()[1][1] < -40  # 點選後（選到面）直接拖
-    fresh("b"); a = at(70, 0, 10); pg.mouse.move(*a); pg.wait_for_timeout(120); assert J("document.querySelector('#view canvas').style.cursor") == "move"; a = at(110, 0, 10); pg.mouse.move(*a); pg.wait_for_timeout(120); assert J("document.querySelector('#view canvas').style.cursor") == "pointer"
+    fresh("b"); a = at(70, 0, 10); pg.mouse.move(*a); pg.wait_for_timeout(120); assert J("document.querySelector('#view canvas').style.cursor") == "move"; a = at(110, 0, 10); pg.mouse.move(*a); pg.wait_for_timeout(120); assert J("document.querySelector('#view canvas').style.cursor") == "move"; pg.mouse.move(*at(30, -60, 0)); pg.wait_for_timeout(120); assert J("document.querySelector('#view canvas').style.cursor") == ""
     fresh(); J("()=>{const x=EasyCAD.vp.items.find(x=>x.id==='b');EasyCAD.select([{id:'b',sub:{kind:'edge',i:0,h:x.h,m:x.m,info:x.d.edges[0]}}])}"); settle(pg); c = cam(); a = at(70, 0, 10); drag(a, (a[0] + 60, a[1] + 20)); assert pos() == P0 and cam() != c  # 選到邊
-    fresh("b"); J("()=>EasyCAD.commit(d=>{d.layers=[{id:'L',name:'x',visible:true,locked:true}];d.nodes[1].layer='L'})"); settle(pg); J("EasyCAD.select([{id:'b'}])"); a = at(70, 0, 10); drag(a, (a[0] + 60, a[1] + 20)); assert pos() == P0  # 鎖定
+    fresh("b"); J("()=>EasyCAD.commit(d=>{d.layers=[{id:'L',name:'x',visible:true,locked:true}];d.nodes[1].layer='L'})"); settle(pg); J("EasyCAD.select([{id:'b'}])"); a = at(70, 0, 10); drag(a, (a[0] + 60, a[1] + 20)); assert pos() == P0; J("EasyCAD.select([])"); drag(a, (a[0] + 60, a[1] + 20)); assert pos() == P0  # 鎖定
     fresh("b"); J("EasyCAD.vp.view([0,-1,0])"); pg.wait_for_timeout(600); a = at(70, -10, 5); drag(a, (a[0] + 40, a[1] - 60)); q = pos(); assert q[1][0] > 71 and q[1][2] == 0, q  # 側視：只左右、不上下
     fresh("b"); a = at(70, 0, 10); drag(a, at(30, 0, 10)); q = pos(); assert not (q[1][0] < 39.9 and q[1][2] < 19.9), q  # 不會插進底板
 
