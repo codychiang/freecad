@@ -388,6 +388,26 @@ def flow_tips(u):
     J("import('/js/ui.js').then(m=>m.toast('x','ok',{label:'試按',run:()=>{window.hit=1}}))"); pg.click(".toast button:text-is('試按')"); assert J("window.hit") == 1
 
 
+def flow_lastpick(u):
+    """沒選零件就按移動或旋轉：用上一次選的；沒有上一次就用最後一個顯示的；按鈕、按住拖曳、G／R 都一樣"""
+    pg = u.pg; J = pg.evaluate; sel = lambda: J("EasyCAD.S.sel.map(s=>s.id)"); blur = lambda: J("document.activeElement.blur()"); T3 = [dict(n, id=n["id"] + "9", glue=None) for n in THREE["nodes"]]
+    btn = lambda t: f"#viewbar button[aria-label^='{t}（']"; on = lambda: J("EasyCAD.vp.gz&&EasyCAD.vp.gizmo.mode"); k = [0]
+    def load(hide=()): k[0] += 1; J("d=>EasyCAD.load(d)", {"name": "x", "nodes": [dict(n, id=n["id"] + str(k[0]), visible=n["id"] not in hide) for n in T3]}); settle(pg); u.fit()
+    pick = lambda *l: (J("l=>EasyCAD.select(l.map(id=>({id})))", [i + str(k[0]) for i in l]), settle(pg)); base = lambda: [i[0] for i in sel()]
+    for t, m in (("移動", "translate"), ("旋轉", "rotate")):
+        load(); assert not sel(); pg.click(btn(t)); settle(pg); assert base() == ["c"] and on() == m, (sel(), on()); pg.click(btn(t)); assert not on()  # 最後一個；再按關閉
+        load(("c9",)); pg.click(btn(t)); settle(pg); assert base() == ["b"], sel(); pg.click(btn(t))  # 隱藏的不算
+        load(); pick("a9"); pick(); pg.click(btn(t)); settle(pg); assert base() == ["a"] and on() == m; pick(); pg.click(btn(t)); settle(pg); assert base() == ["a"] and on() == m; pg.click(btn(t)); assert not on()  # 上一次；工具開著但沒選時，再按是選取而不是關閉
+        load(); pick("a9", "b9"); pick(); pg.click(btn(t)); settle(pg); assert sorted(base()) == ["a", "b"]; pg.click(btn(t))  # 上一次選多件
+        load(); pick("a9"); pick("c9"); pg.click(btn(t)); settle(pg); assert base() == ["c"]; pg.click(btn(t))  # 有選就用選的
+        load(); pick("a9"); J("i=>{EasyCAD.S.doc.nodes.find(n=>n.id===i).visible=false}", "a9" + str(k[0])); pick(); pg.click(btn(t)); settle(pg); assert base() == ["c"], sel(); pg.click(btn(t))  # 上一次的已隱藏
+    for key in "gr":
+        load(); pick("b9"); pick(); blur(); pg.mouse.move(700, 790); pg.keyboard.press(key); pg.wait_for_timeout(100); assert base() == ["b"] and pg.is_visible("#hint"), sel(); pg.keyboard.press("Escape"); settle(pg)
+        pick(); blur(); pg.mouse.move(*J(AT, [0, 0, 20])); pg.keyboard.press(key); pg.wait_for_timeout(100); assert base() == ["a"], sel(); pg.keyboard.press("Escape"); settle(pg)  # 滑鼠指著零件時以指到的為準
+    load(); b = pg.locator(btn("移動")).bounding_box(); x, y = b["x"] + 12, b["y"] + 12; pg.mouse.move(x, y); pg.mouse.down(); pg.mouse.move(x + 80, y - 30, steps=6); pg.mouse.up(); settle(pg); assert base() == ["c"] and J("EasyCAD.S.doc.nodes[2].pos") != [110, 0, 0]
+    J("EasyCAD.load({name:'x',nodes:[]})"); settle(pg); pg.click(btn("移動")); assert not sel() and not u.errs()
+
+
 def flow_overlap(u):
     """點到重疊的地方會列出元件讓人選；沒重疊、只是前後擋住、軸在孔裡都不跳出"""
     pg = u.pg; J = pg.evaluate; sel = lambda: J("EasyCAD.S.sel.map(s=>s.id)"); at = lambda *p: J(AT, list(p)); tap = lambda *p: (pg.mouse.click(*at(*p)), pg.wait_for_timeout(150)); shown = lambda: pg.locator(".menu").count() == 1; names = lambda: pg.locator(".menu button").evaluate_all("l=>l.map(e=>[...e.childNodes].find(n=>n.nodeType===3).data)")

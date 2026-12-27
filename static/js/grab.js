@@ -5,7 +5,7 @@ import { T } from './viewport.js';
 
 const AX = { x: 0, y: 1, z: 2 }, COL = [0xe0605a, 0x6fb35a, 0x5a8be0], r2 = v => Math.round(v * 100) / 100;
 export class Grab {
-  /** ctx: {vp, adjust, hint, ids():選取的頂層零件, pick(id), before(), after(), moving(on)} */
+  /** ctx: {vp, adjust, hint, ids():選取的頂層零件, pick(id), last():沒選取時改用的零件, before(), after(), moving(on)} */
   constructor(ctx) {
     Object.assign(this, ctx, { on: null, at: [innerWidth / 2, innerHeight / 2] });
     addEventListener('pointermove', e => { this.at = [e.clientX, e.clientY]; if (this.on) { this.keys = e; this.move(); } }, true);
@@ -27,7 +27,8 @@ export class Grab {
   start(mode, held = null) {
     if (this.on) { if (this.on.mode !== mode) { const k = this.on.held; this.end(false); this.start(mode, k); } return; }
     let ids = this.ids();
-    if (!ids.length) { const q = this.vp.hit({ clientX: this.at[0], clientY: this.at[1] }); if (q && q.item.kind !== 'sketch') { ids = [rootOf(q.item.id)]; this.pick(ids[0]); } }
+    if (!ids.length && held !== 'mouse') { const q = this.vp.hit({ clientX: this.at[0], clientY: this.at[1] }); if (q && q.item.kind !== 'sketch') { ids = [rootOf(q.item.id)]; this.pick(ids[0]); } }
+    if (!ids.length) ids = this.last(); // 沒選也沒指到：用上一次選的，或最後一個顯示的
     if (!ids.length) { toast(`請先選取零件，或把滑鼠移到零件上再按 ${mode === 'move' ? 'G' : 'R'}`); return; }
     if (building()) return; this.before();
     const all = this.adjust.own(ids), b = this.vp.box(all), l = this.adjust.loc(ids[0]); if (b.isEmpty() || !l) return;

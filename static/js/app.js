@@ -243,7 +243,7 @@ const cmd = {
   attach() { const n = one(); if (!n || n.type === 'sketch' || consumed().has(n.id)) { toast('請先選取要移動的頂層零件，再點「貼附」'); return; } startSession({ kind: 'any', hint: `將「${n.name}」貼附到：點「平面」可貼平對齊，點「圓孔邊緣」可自動同心對齊！`, onPick: hit => { const t = infoOf(hit).t; if (hit.item.id === n.id) return toast('請點選其他物件'); if (t !== 'PLANE' && t !== 'CIRCLE') return toast('請點選平面或圓形邊'); const own = faces.mine; endSession(true); attachPart(n, hit, own); } }); vp.pick = {}; faces.open(n.id); },
   join: () => { checks.join(); }, check: () => checks.toggle(),
   auto: () => autoAssemble(), glue: () => glueToggle(selIds(), (a, b) => checks.mate({ id: a }, { id: b }, null, false), id => { select([{ id }]); setGz('translate'); }),
-  import: () => $('#file-import').click(), move: () => setGz(gz === 'translate' ? null : 'translate'), rotate: () => setGz(gz === 'rotate' ? null : 'rotate'),
+  import: () => $('#file-import').click(), move: () => toggleGz('translate'), rotate: () => toggleGz('rotate'),
 };
 const r3 = v => { const r = Math.round(v * 1e4) / 1e4; return Object.is(r, -0) ? 0 : r; };
 function placeOf(m) { const p = new T.Vector3(), q = new T.Quaternion(), s = new T.Vector3(); m.decompose(p, q, s); const e = new T.Euler().setFromQuaternion(q, 'XYZ'); return { pos: p.toArray().map(r3), rot: [e.x, e.y, e.z].map(v => r3(v * 180 / Math.PI)) }; }
@@ -283,6 +283,13 @@ async function editSketch(id) {
 }
 
 // ================= 移動／旋轉、量測、剖面 =================
+/** 沒有選取時，移動與旋轉要用的零件：上一次選的（還在而且看得到），否則最後一個顯示的 */
+let lastSel = [];
+function fallback() { const ok = roots().filter(n => n.type !== 'sketch' && isVisible(n) && !isLocked(n)), l = ok.filter(n => lastSel.includes(n.id)); return (l.length ? l : ok.slice(-1)).map(n => n.id); }
+function toggleGz(m) {
+  if (S.sel.length || session) return setGz(gz === m ? null : m); const ids = fallback(); if (!ids.length) { toast('還沒有零件可以移動或旋轉'); return; }
+  toAsm(); select(ids.map(id => ({ id }))); setGz(m);
+}
 function setGz(m) { if (m) toAsm(); gz = m; updateGizmo(); syncTools(); }
 function updateGizmo() {
   adjust.update(); const ids = movable(), n = one();
@@ -306,7 +313,7 @@ checks = new Joints({ vp, adjust, bed: () => asm.bed.slice(0, 2), hint: $('#hint
 $('#stage').insertBefore(checks.layer, $('#cube-wrap')); $('#dock').append(checks.panel); $('#stage').append(h('div', { id: 'sel-chip', role: 'status' }));
 adv.hooks.arrange = (sets, k) => adjust.arrange(sets.map(([l, a, d]) => [l, new T.Vector3().setComponent('xyz'.indexOf(a), d)]), k);
 { const top = [$('#sel-chip'), $('#hint')], ro = new ResizeObserver(() => $('#stage').style.setProperty('--tip-top', Math.max(12, ...top.filter(e => e.offsetHeight && e.offsetTop < 60).map(e => e.offsetTop + e.offsetHeight + 8)) + 'px')); top.forEach(e => ro.observe(e)); } // 上方的提示依序往下排
-grab = new Grab({ vp, adjust, hint: $('#hint'), ids: () => { const q = session?.marks[0]; if (!S.sel.length && q?.whole) select([{ id: q.id }]); return [...new Set(selIds().filter(i => node(i)?.type !== 'sketch').map(rootOf))]; }, pick: id => select([{ id }]), before: () => { toAsm(); endSession(true); stopMeasure(); checks.closeBar?.(); vp.setGizmo(null); }, moving: v => { $('#stage').classList.toggle('grabbing', v); checks.place(); if (v) $('#sel-chip').replaceChildren(); }, after: () => { updateGizmo(); mark(); checks.place(); } });
+grab = new Grab({ vp, adjust, hint: $('#hint'), ids: () => { const q = session?.marks[0]; if (!S.sel.length && q?.whole) select([{ id: q.id }]); return [...new Set(selIds().filter(i => node(i)?.type !== 'sketch').map(rootOf))]; }, pick: id => select([{ id }]), last: () => { const l = fallback(); if (l.length) { toAsm(); select(l.map(id => ({ id }))); } return l; }, before: () => { toAsm(); endSession(true); stopMeasure(); checks.closeBar?.(); vp.setGizmo(null); }, moving: v => { $('#stage').classList.toggle('grabbing', v); checks.place(); if (v) $('#sel-chip').replaceChildren(); }, after: () => { updateGizmo(); mark(); checks.place(); } });
 const sec = { ax: 'y', t: 0.5, flip: false };
 function buildSection() {
   const b = $('#section-box'), seg = h('div', { class: 'seg' }), draw = () => { seg.replaceChildren(...['x', 'y', 'z'].map(a => h('button', { class: sec.ax === a ? 'on' : '', onclick: () => { sec.ax = a; draw(); applySection(); } }, a.toUpperCase() + ' 向'))); }; draw();
@@ -512,7 +519,7 @@ async function stats() {
   const dl = (...r) => h('dl', { class: 'stat', style: { margin: 0 } }, r.filter(Boolean).flatMap(([a, c]) => [h('dt', {}, a), h('dd', {}, c)]));
   statSlot.replaceChildren(...[sub && secT('選取的' + (sub.kind === 'face' ? '面' : '邊')), sub && dl(['類型', NAMES[sub.info.t] || '自由曲面'], [sub.kind === 'face' ? '面積' : '長度', fmt(sub.info.s, 3) + (sub.kind === 'face' ? ' mm²' : ' mm')], sub.info.r && ['直徑', fmt(sub.info.r * 2, 3) + ' mm']), s && its.length > 0 && secT(ids ? '物理性質' : '整體'), s && its.length > 0 && dl(['尺寸', box], ['體積', fmt(vol / 1000, 3) + ' cm³'], ['表面積', fmt(area / 100, 2) + ' cm²'], sized && ['質量', fmt(mass, 1) + ' g'], !ids && ['實體數', String(roots().filter(n => n.type !== 'sketch').length)])].filter(Boolean));
 }
-on('select', () => { if (session) endSession(true); expandSel(); renderTree(); renderProps(); syncTools(); const need = selIds().some(i => consumed().has(i)) || vp.items.some(i => i.ghost); need ? rebuild(0) : (mark(), updateGizmo()); });
+on('select', () => { if (S.sel.length) lastSel = [...new Set(selIds().map(rootOf))]; if (session) endSession(true); expandSel(); renderTree(); renderProps(); syncTools(); const need = selIds().some(i => consumed().has(i)) || vp.items.some(i => i.ghost); need ? rebuild(0) : (mark(), updateGizmo()); });
 const expandSel = () => { for (const i of selIds()) expandTo(i); };
 on('change', () => { $('#doc-name').value = S.doc.name; $('#dirty').classList.toggle('on', S.dirty); document.title = `${S.doc.name}${S.dirty ? ' *' : ''} - EasyCAD`; renderTree(); renderLayers(); renderVars(); if (!$('#props').contains(document.activeElement) || !['INPUT', 'TEXTAREA'].includes(document.activeElement.tagName)) renderProps(); syncTools(); });
 
