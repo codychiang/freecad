@@ -38,6 +38,9 @@ const vp = new Viewport($('#view'), {
   gizmoStart: () => { const ids = movable(); if (gz === 'translate' && ids.length) adjust.begin(ids, adjust.own(ids), vp.last || { clientX: 0, clientY: 0 }, () => vp.gizmo.dragging && gizmoMove(vp.proxy)); },
   gizmoMove: p => gizmoMove(p),
   canBox: () => !session && !measuring && !sk.active && !grab?.on,
+  // 已選取的零件可直接拖；選的是邊時（準備倒圓角）仍轉視角，才方便繞著零件挑邊
+  canDrag: q => !!grab && !grab.on && !session && !measuring && !sk.active && asm.mode === 'asm' && !(!$('#motion-box').hidden && (mo.playing || mo.t > 0)) && S.sel.length > 0 && q.item.kind !== 'sketch' && !q.item.ghost && !S.sel.some(s => s.sub?.kind === 'edge') && movable().includes(rootOf(q.item.id)) && !movable().some(i => isLocked(node(i))),
+  dragPart: (p, e) => grab.part(p, e), dragCancel: () => grab.end(false),
   boxMove: (ids, e) => { const L = boxed(ids, e); vp.related = []; vp.highlight(L.map(id => ({ id }))); $('#st-main').textContent = `圈到 ${L.length} 個零件`; },
   boxDone: (ids, e) => { if (ids) select(boxed(ids, e).map(id => ({ id }))); else mark(); $('#st-main').textContent = ids && S.sel.length ? `已選取 ${S.sel.length} 個零件` : idle(); },
   camera: cam => { showRoll(); checks?.place(); checks?.adjust.placeTips(); const m = new T.Matrix4().makeRotationFromQuaternion(cam.quaternion.clone().invert()).elements; $('#cube').style.transform = `matrix3d(${m[0]},${-m[1]},${m[2]},0,${m[4]},${-m[5]},${m[6]},0,${m[8]},${-m[9]},${m[10]},0,0,0,0,1)`; },
@@ -53,7 +56,7 @@ const NAMES = { PLANE: '平面', CYLINDER: '圓柱面', CONE: '圓錐面', SPHER
 const infoOf = hit => hit.kind === 'face' ? hit.item.d.faces[hit.i] : hit.item.d.edges[hit.i];
 function descInfo(kind, f) { return `${NAMES[f.t] || (kind === 'face' ? '曲面' : '曲線')}，${kind === 'face' ? `面積 ${fmt(f.s)} mm²` : `長 ${fmt(f.s)} mm`}${f.r ? `，直徑 ${fmt(f.r * 2, 3)} mm` : ''}`; }
 const describe = hit => `${node(hit.item.id)?.name ?? ''}：${descInfo(hit.kind, infoOf(hit))}`;
-const idle = () => session || measuring ? '' : S.doc.nodes.length ? '左鍵選取，拖曳旋轉，右鍵平移，滾輪縮放' : '就緒';
+const idle = () => session || measuring ? '' : S.doc.nodes.length ? '左鍵選取，拖曳空白處旋轉，拖曳已選取的零件可移動，右鍵平移，滾輪縮放' : '就緒';
 
 /** 由上層各節點位置相乘，得到子節點在場景中的位置 */
 function chain(id) { const m = new T.Matrix4(); for (let p = parentsOf(id)[0]; p; p = parentsOf(p.id)[0]) { const l = S.res.nodes[p.id]?.loc; if (l) m.premultiply(mat4(l)); } return m; }
@@ -948,7 +951,7 @@ function help(tab = 'all') {
       '接合（J）：先點要移過去的零件（點哪裡都可以），再點另一個零件上要貼合的面、孔或軸，會自動選面裝好；可再換貼合面、翻面、置中與間距。先選好兩件再按 J 就不用點面。記住接合後，移動或改尺寸時另一件會跟著動。',
       '選被擋住的面：任何選面操作中，滑鼠停在零件上按 Tab 依序換到後面的面（Shift+Tab 往回），或按右鍵從清單挑，不必轉視角。',
       '組裝檢查（C）：零件停下後自動標記，綠色為已接合、黃色差一點、紅色互相穿入、橘色超出列印床。點標記或清單上的「修正」可直接處理。',
-      '圈選與磁鐵：Shift＋左鍵拖曳可圈選多個零件；磁鐵開啟時，移動中的零件會貼上附近的表面、孔或軸，按住 Alt 暫時不吸附。','移動與旋轉（G／R）：按下後移動滑鼠就能擺放，左鍵確定、右鍵取消；也可以按住「移動」「旋轉」按鈕直接拖。右上角方塊可按住拖曳轉視角。',
+      '圈選與磁鐵：Shift＋左鍵拖曳可圈選多個零件；磁鐵開啟時，移動中的零件會貼上附近的表面、孔或軸，按住 Alt 暫時不吸附。','直接拖：先點選零件，再按住它拖曳就能移動（高度不變），圈選多件會一起動。拖曳空白處或沒選取的零件是轉視角；零件佔滿畫面時用中鍵或右上角方塊轉。選的是邊時拖曳仍是轉視角。','移動與旋轉（G／R）：按下後移動滑鼠就能擺放，左鍵確定、右鍵取消；也可以按住「移動」「旋轉」按鈕直接拖。右上角方塊可按住拖曳轉視角。',
       '平面旋轉視角：點右上角方塊的面會轉到正對，再點一次就轉 90°；也可以拖曳外圈，或按 [ ]（15°）、Shift+[ ]（90°）。點角度數字轉正。只改變看的方向，不會動到零件。',
       '量測（M）：依序點選兩個面或邊，即時顯示最短距離、圓心距與夾角。',
       '剖面：沿 X／Y／Z 切開檢視內部間隙與防脫結構。',

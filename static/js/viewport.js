@@ -92,7 +92,7 @@ export class Viewport {
     g.addEventListener('objectChange', () => { this.proxy.updateMatrixWorld(); this.moveLive(); if (g.dragging) this.cb.gizmoMove?.(this.proxy); });
     g.addEventListener('change', () => this.draw());
     new ResizeObserver(() => this.resize()).observe(el);
-    let down = null; this.boxInit(r.domElement); this.tipInit(r.domElement);
+    let down = null; this.boxInit(r.domElement); this.tipInit(r.domElement); this.partInit(r.domElement);
     const c = r.domElement; o.addEventListener('change', () => { this.deep = null; });
     c.addEventListener('pointermove', e => { this.last = e; }); c.addEventListener('pointerleave', () => { this.last = this.deep = null; });
     c.addEventListener('pointerdown', e => { c.focus({ preventScroll: true }); down = [e.clientX, e.clientY, e.button]; this.justDragged = false; });
@@ -287,6 +287,20 @@ export class Viewport {
     c.addEventListener('pointerup', e => { if (!p || e.button) return; e.stopImmediatePropagation(); const { k, s, held } = p; stop(); try { c.releasePointerCapture(e.pointerId); } catch { /* 已放開 */ } if (!held) this.cb.gizmoStep(k, s); }, true);
     c.addEventListener('pointercancel', stop, true); addEventListener('blur', stop);
   }
+  /** 按住已選取的零件拖曳就移動；沒拖動則照常當成點選。其他情況留給轉視角 */
+  partInit(c) {
+    let p = null;
+    c.addEventListener('pointerdown', e => {
+      p = null; if (e.button || e.ctrlKey || e.metaKey || e.pointerType === 'touch' || this.gizmo.enabled && this.gizmo.axis) return; const q = this.hit(e); if (!q || !this.cb.canDrag?.(q)) return;
+      e.stopImmediatePropagation(); e.preventDefault(); c.focus({ preventScroll: true }); c.setPointerCapture(e.pointerId); p = { x: e.clientX, y: e.clientY, q, on: false };
+    }, true);
+    c.addEventListener('pointermove', e => {
+      if (!p) return; e.stopImmediatePropagation(); this.last = e; if (!(e.buttons & 1)) { p = null; return; } if (p.on || Math.hypot(e.clientX - p.x, e.clientY - p.y) <= 4) return;
+      p.on = true; this.cb.dragPart(p, e);
+    }, true);
+    c.addEventListener('pointerup', e => { if (!p || e.button) return; e.stopImmediatePropagation(); const o = p; p = null; if (o.on) return; const q = this.hit(e); this.deep = null; this.cb.click?.(q, e); }, true);
+    c.addEventListener('pointercancel', () => { if (p?.on) this.cb.dragCancel?.(); p = null; }, true); addEventListener('blur', () => { p = null; });
+  }
   /** Shift＋左鍵拖曳，或 boxing 為真時左鍵拖曳；要搶在轉視角之前處理 */
   boxInit(c) {
     this.boxing = false; let raf = 0;
@@ -410,10 +424,10 @@ export class Viewport {
     this.draw();
   }
   hover(h, thru = !!this.deep) {
-    const k = h ? h.item.id + h.item.h + h.kind + h.i + thru : ''; if (k === this.hoverKey) return; this.hoverKey = k;
+    const k = h ? h.item.id + h.item.h + h.kind + h.i + thru : '', cur = !h ? '' : this.cb.canDrag?.(h) ? 'move' : 'pointer'; if (k === this.hoverKey && cur === this.cur) return; this.cur = cur; this.renderer.domElement.style.cursor = cur; if (k === this.hoverKey) return; this.hoverKey = k;
     if (this.hovered) { this.scene.remove(this.hovered); this.hovered.material?.dispose?.(); this.hovered = null; }
     if (h && h.item.kind !== 'sketch') { this.hovered = this.subMesh(h.item, h.kind, h.i, 0x6fb6ff, thru ? 0.6 : 0.32, 3); if (thru) { this.hovered.material.depthTest = false; this.hovered.renderOrder = 8; } this.scene.add(this.hovered); }
-    this.renderer.domElement.style.cursor = h ? 'pointer' : ''; this.cb.hover?.(h); this.draw();
+    this.cb.hover?.(h); this.draw();
   }
   setGizmo(mode, matrix, ids) {
     this.gz = mode ? ids : null; const g = this.gizmo;
