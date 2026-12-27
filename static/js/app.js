@@ -39,8 +39,8 @@ const vp = new Viewport($('#view'), {
   gizmoStart: () => { const ids = movable(); if (gz === 'translate' && ids.length) adjust.begin(ids, adjust.own(ids), vp.last || { clientX: 0, clientY: 0 }, () => vp.gizmo.dragging && gizmoMove(vp.proxy)); },
   gizmoMove: p => gizmoMove(p),
   canBox: () => !session && !measuring && !sk.active && !grab?.on,
-  // 按住任何零件都能直接拖，還沒選的會先選起來；正在挑這個零件的邊時（準備倒圓角）仍轉視角
-  canDrag: q => !!grab && !grab.on && !session && !measuring && !sk.active && asm.mode === 'asm' && !(!$('#motion-box').hidden && (mo.playing || mo.t > 0)) && q.item.kind !== 'sketch' && !q.item.ghost && !!node(q.item.id) && !S.sel.some(s => s.sub?.kind === 'edge' && rootOf(s.id) === rootOf(q.item.id)) && !dragSet(q).some(i => isLocked(node(i))),
+  // 按住任何零件都能直接拖，還沒選的會先選起來
+  canDrag: q => !!grab && !grab.on && !session && !measuring && !sk.active && asm.mode === 'asm' && !(!$('#motion-box').hidden && (mo.playing || mo.t > 0)) && q.item.kind !== 'sketch' && !q.item.ghost && !!node(q.item.id) && !dragSet(q).some(i => isLocked(node(i))),
   dragPart: (p, e) => { const l = dragSet(p.q); if (!movable().includes(l[0])) select(l.map(id => ({ id }))); grab.part(p, e); }, dragCancel: () => grab.end(false),
   boxMove: (ids, e) => { const L = boxed(ids, e); vp.related = []; vp.highlight(L.map(id => ({ id }))); $('#st-main').textContent = `圈到 ${L.length} 個零件`; },
   boxDone: (ids, e) => { if (ids) select(boxed(ids, e).map(id => ({ id }))); else mark(); $('#st-main').textContent = ids && S.sel.length ? `已選取 ${S.sel.length} 個零件` : idle(); },
@@ -952,7 +952,7 @@ function help(tab = 'all') {
       '接合（J）：先點要移過去的零件（點哪裡都可以），再點另一個零件上要貼合的面、孔或軸，會自動選面裝好；可再換貼合面、翻面、置中與間距。先選好兩件再按 J 就不用點面。記住接合後，移動或改尺寸時另一件會跟著動。',
       '選被擋住的面：任何選面操作中，滑鼠停在零件上按 Tab 依序換到後面的面（Shift+Tab 往回），或按右鍵從清單挑，不必轉視角。',
       '組裝檢查（C）：零件停下後自動標記，綠色為已接合、黃色差一點、紅色互相穿入、橘色超出列印床。點標記或清單上的「修正」可直接處理。',
-      '圈選與磁鐵：Shift＋左鍵拖曳可圈選多個零件；磁鐵開啟時，移動中的零件會貼上附近的表面、孔或軸，按住 Alt 暫時不吸附。','直接拖：按住零件拖曳就能移動（高度不變），不必先點選；已圈選多件時，拖其中一件會一起動。拖曳空白處是轉視角；零件佔滿畫面時用中鍵或右上角方塊轉。選了零件的邊時，拖那個零件仍是轉視角。','移動與旋轉（G／R）：按下後移動滑鼠就能擺放，左鍵確定、右鍵取消；也可以按住「移動」「旋轉」按鈕直接拖。右上角方塊可按住拖曳轉視角。',
+      '圈選與磁鐵：Shift＋左鍵拖曳可圈選多個零件；磁鐵開啟時，移動中的零件會貼上附近的表面、孔或軸，按住 Alt 暫時不吸附。','直接拖：按住零件拖曳就能移動（高度不變），不必先點選；已圈選多件時，拖其中一件會一起動。拖曳空白處是轉視角；零件佔滿畫面時用中鍵或右上角方塊轉。','移動與旋轉（G／R）：按下後移動滑鼠就能擺放，左鍵確定、右鍵取消；也可以按住「移動」「旋轉」按鈕直接拖。右上角方塊可按住拖曳轉視角。',
       '平面旋轉視角：點右上角方塊的面會轉到正對，再點一次就轉 90°；也可以拖曳外圈，或按 [ ]（15°）、Shift+[ ]（90°）。點角度數字轉正。只改變看的方向，不會動到零件。',
       '量測（M）：依序點選兩個面或邊，即時顯示最短距離、圓心距與夾角。',
       '剖面：沿 X／Y／Z 切開檢視內部間隙與防脫結構。',
