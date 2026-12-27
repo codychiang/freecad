@@ -104,13 +104,26 @@ export class Adjust {
   body(all, more, start = new T.Vector3()) {
     const s = this.st = { all, its: this.vp.items.filter(x => x.mesh && all.includes(x.id)), b0: this.vp.box(all), low: new Map(), sides: new Map(), good: start.clone(), ...more }; s.c = s.b0.getCenter(new T.Vector3());
     s.others = this.vp.items.filter(x => x.mesh && !x.ghost && x.kind !== 'sketch' && !all.includes(x.id)).map(x => ({ x, b: this.vp.box([x.id]) })); s.own = s.its.map(x => ({ x, b: new T.Box3(new T.Vector3(...x.d.bbox[0]), new T.Vector3(...x.d.bbox[1])).applyMatrix4(x.m) }));
-    s.free = new Set(); if (this.apart) for (let q; (q = this.bump(start));) s.free.add(q); return s; // 一開始就重疊的（咬合、緊配合、要挖洞的）不擋，分開後才算
+    s.free = new Set(); if (this.apart) for (let q; (q = this.bump(start));) s.free.add(q); s.nest = this.apart ? s.others.filter(q => !s.free.has(q) && this.meet(q, start)) : []; return s; // 一開始就重疊的（咬合、緊配合、要挖洞的）不擋，分開後才算
   }
   /** 平移 v 時會穿進哪個零件；沒有就回傳 undefined。but 為正在對準的零件，可容許緊配合 */
   bump(v, but) {
     const s = this.st, ok = q => q.x.id !== but && !s.free.has(q);
     if (s.near && ok(s.near) && this.into(s.near, v)) return s.near; // 上一次擋住的先查，通常還是它
     return s.others.find(q => q !== s.near && ok(q) && this.into(q, v) && (s.near = q));
+  }
+  /** 平移 v 時兩件的外框是否交疊；交疊但沒穿入，就是套著、裝在裡面 */
+  meet(q, v) { return this.st.own.some(({ b: a }) => !['x', 'y', 'z'].some(k => Math.min(a.max[k] + v[k], q.b.max[k]) - Math.max(a.min[k] + v[k], q.b.min[k]) < 0.05)); }
+  /** 開始移動時就套在一起的零件：沿途檢查，不能穿過孔壁跳到外面。回傳 {q, a, b}：a 還可以、b 已經撞到（路徑比例） */
+  wall(o, to, but) {
+    const s = this.st, z = s.b0.getSize(new T.Vector3()), n = Math.min(64, Math.ceil(o.distanceTo(to) / Math.max(0.3, Math.min(z.x, z.y, z.z) / 4))), p = new T.Vector3(); let l = s.nest.filter(q => q.x.id !== but);
+    for (let i = 1; i <= n && l.length; i++) { p.copy(o).lerp(to, i / n); const q = l.find(q => this.into(q, p)); if (q) { s.nest = [q, ...s.nest.filter(x => x !== q)]; return { q, a: (i - 1) / n, b: i / n }; } l = l.filter(q => this.meet(q, p)); }
+    return null;
+  }
+  /** 套住的零件可以從哪個軸向拉出來 */
+  way(q) {
+    const s = this.st; if (q.way !== undefined) return q.way; const L = q.b.getSize(new T.Vector3()).add(s.b0.getSize(new T.Vector3()));
+    for (const k of [2, 0, 1]) for (const g of [1, -1]) if (!this.wall(s.good, s.good.clone().setComponent(k, s.good.getComponent(k) + g * L.getComponent(k)))) return q.way = k; return q.way = null;
   }
   into(q, v) {
     const D = new T.Matrix4().makeTranslation(v), b = q.b;
@@ -133,11 +146,11 @@ export class Adjust {
   }
   /** 不穿進其他零件的平移：從上一個可行位置朝 v 走到碰到為止，再沿著表面滑 */
   clear(v, mask, but) {
-    const s = this.st; s.block = null; if (!this.apart) { s.good.copy(v); return v; }
+    const s = this.st; s.block = s.caught = null; if (!this.apart) { s.good.copy(v); return v; } s.nest = s.nest.filter(q => this.meet(q, s.good)); // 拉出來之後就和其他零件一樣
     for (const q of s.free) if (!this.into(q, v)) s.free.delete(q);
-    const hit = this.bump(v, but); if (!hit) { s.good.copy(v); return v; } s.block = hit.x.id;
+    const in0 = this.wall(s.good, v, but), hit = in0?.q || this.bump(v, but); if (!hit) { s.good.copy(v); return v; } s.block = hit.x.id; if (in0) s.caught = in0.q;
     const p = s.good.clone(); for (let k = 0; k < 3; k++) if (!mask[k]) p.setComponent(k, v.getComponent(k)); if (!mask.every(Boolean) && this.bump(p, but)) p.copy(s.good);
-    const go = to => { if (p.distanceTo(to) < 0.01) return; if (!this.bump(to, but)) { p.copy(to); return; } let a = 0, b = 1; const o = p.clone(), n = Math.min(12, Math.ceil(Math.log2(o.distanceTo(to) / 0.05))); for (let i = 0; i < n; i++) { const m = (a + b) / 2; if (this.bump(o.clone().lerp(to, m), but)) b = m; else a = m; } p.copy(o.lerp(to, a)); };
+    const go = to => { if (p.distanceTo(to) < 0.01) return; const w = to === v && p.equals(s.good) ? in0 : this.wall(p, to, but); if (!w && !this.bump(to, but)) { p.copy(to); return; } let a = w ? w.a : 0, b = w ? w.b : 1; const o = p.clone(), n = Math.min(12, Math.ceil(Math.log2(o.distanceTo(to) * (b - a) / 0.05))); for (let i = 0; i < n; i++) { const m = (a + b) / 2; if (this.bump(o.clone().lerp(to, m), but)) b = m; else a = m; } p.copy(o.lerp(to, a)); };
     go(v); for (const k of [0, 1, 2].filter(k => mask[k]).sort((a, b) => Math.abs(v.getComponent(b) - p.getComponent(b)) - Math.abs(v.getComponent(a) - p.getComponent(a)))) go(p.clone().setComponent(k, v.getComponent(k)));
     const done = [], w = p.clone(); for (let f; done.length < 3 && (f = this.close(w, mask, 0.2, done));) done.push(f); if (!this.bump(w, but)) p.copy(w); // 剛好貼齊平面
     s.good.copy(p); return p;
@@ -237,7 +250,7 @@ export class Adjust {
     const s = this.st; s.pass = pass; let E = this.pull(D, at, mask, off); s.block = null; if (!off && this.magnet && !s.used) E = new T.Matrix4().makeTranslation(this.line(new T.Vector3().setFromMatrixPosition(E), mask)); if (pass) return E;
     const but = s.used?.with, v = new T.Vector3().setFromMatrixPosition(E), snapped = s.face || s.used; let p = this.clear(v.clone(), mask, but), id = s.block;
     if (id && snapped) { const w = new T.Vector3().setFromMatrixPosition(D); p = this.clear(w, mask); id = s.block; s.face = s.used = null; this.vp.hover(null); } if (!id) { if (snapped && !s.face && !s.used) this.say(''); return p.equals(v) ? E : new T.Matrix4().makeTranslation(p); }
-    this.say(`被「${node(rootOf(id))?.name ?? ''}」擋住，不能重疊；按住 Alt 可穿過`, true); return new T.Matrix4().makeTranslation(p);
+    const nm = node(rootOf(id))?.name ?? '', k = s.caught && this.way(s.caught); this.say(k != null ? `套在「${nm}」裡，往這邊拉不出來；按 ${'XYZ'[k]} 沿孔的方向拉，或按住 Alt 直接穿過` : `被「${nm}」擋住，不能重疊；按住 Alt 可穿過`, true); return new T.Matrix4().makeTranslation(p);
   }
   pull(D, at, mask, off) {
     const s = this.st; Object.assign(s, { D, at, mask, off }); const full = mask.every(Boolean), v = new T.Vector3().setFromMatrixPosition(D); s.face = s.used = null;

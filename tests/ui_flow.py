@@ -464,6 +464,27 @@ def flow_guides(u):
     pg.keyboard.press("Control+z"); settle(pg); assert pos() == [90, 60, 0]
 
 
+def flow_threaded(u):
+    """套在孔裡的零件：往旁邊拉不出來，沿孔的方向可以；拉出來後能自由移動；Alt 可穿過"""
+    pg = u.pg; J = pg.evaluate; at = lambda *p: J(AT, list(p)); pos = lambda: J("EasyCAD.S.doc.nodes.find(n=>n.id==='s').pos"); C = lambda i, n, d, h, z: {"id": i, "type": "cylinder", "name": n, "p": {"d": d, "h": h}, "in": [], "pos": [0, 0, z], "rot": [0, 0, 0]}
+    doc = {"name": "x", "nodes": [C("w1", "外", 24, 3, 0), C("w2", "孔", 12, 10, -2), {"id": "w", "type": "cut", "name": "墊圈", "p": {}, "in": ["w1", "w2"], "pos": [0, 0, 0], "rot": [0, 0, 0]}, {"id": "s", "type": "part", "name": "螺絲", "p": {"part": "shcs"}, "in": [], "pos": [0, 0, 12], "rot": [0, 0, 0]}]}
+    def drag(mag, dx=0, up=0, key=None, alt=False, keep=False):
+        if not keep: J("d=>EasyCAD.load(d)", doc); settle(pg)
+        u.fit(); J("m=>EasyCAD.checks.adjust.setMagnet(m)", mag); J("EasyCAD.select([])"); z = pos(); a = at(z[0] + 3, z[1] - 3, z[2] + 5); b = at(z[0] + 3 + dx, z[1] - 3, z[2] + 5); b[1] -= up; pg.mouse.move(*a); pg.wait_for_timeout(50)
+        if alt: pg.keyboard.down("Alt")
+        pg.mouse.down(); pg.mouse.move(a[0] + 6, a[1] - 6 if up else a[1] + 2)
+        if key: pg.keyboard.press(key)
+        for i in range(1, 9): pg.mouse.move(a[0] + (b[0] - a[0]) * i / 8, a[1] + (b[1] - a[1]) * i / 8)
+        pg.wait_for_timeout(60); t = pg.inner_text("#hint .say"); u.shot(f"threaded{int(mag)}") if dx > 40 and not alt else None; pg.mouse.up()
+        if alt: pg.keyboard.up("Alt")
+        settle(pg); return t, pos()
+    for mag in (False, True):
+        for dx in (9, 25, 45, -45): t, p = drag(mag, dx); assert "套在" in t and "按 Z" in t and abs(p[0]) < 3.7 and p[2] == 12, (mag, dx, t, p)  # 慢慢拉、一口氣拉遠都出不來
+        t, p = drag(mag, up=250, key="z"); assert p[:2] == [0, 0] and p[2] > 24, (mag, t, p)  # 往上拉出來
+        t, p = drag(mag, 45, keep=True); assert p[0] > 40, (mag, t, p)  # 拉出來後可以自由移動
+    t, p = drag(False, 45, alt=True); assert p[0] > 40 and p[2] == 12, (t, p)  # Alt 直接穿過
+
+
 def flow_lastpick(u):
     """沒選零件就按移動或旋轉：用上一次選的；沒有上一次就用最後一個顯示的；按鈕、按住拖曳、G／R 都一樣"""
     pg = u.pg; J = pg.evaluate; sel = lambda: J("EasyCAD.S.sel.map(s=>s.id)"); blur = lambda: J("document.activeElement.blur()"); T3 = [dict(n, id=n["id"] + "9", glue=None) for n in THREE["nodes"]]
