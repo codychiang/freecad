@@ -405,6 +405,30 @@ export class Viewport {
   line(a, b, color = 0xf08c2e) {
     const l = new LineSegments2(new LineSegmentsGeometry().setPositions([...a, ...b]), new LineMaterial({ color, linewidth: 2.5, depthTest: false, transparent: true })); l.material.resolution.set(this.el.clientWidth, this.el.clientHeight); l.renderOrder = 9; return l;
   }
+  /** 正對著每個面看的平面縮圖（橘色為該面）；q: {item, kind, i, n:朝外的方向, point}。回傳 canvas 陣列 */
+  faceShots(list, w = 96, h = 72) {
+    if (!list.length) return []; const R = this.renderer, pr = R.getPixelRatio(), k = 2, out = [], done = [], scenes = new Map(); R.setPixelRatio(1); R.setSize(w * k, h * k, false);
+    const cam = new T.OrthographicCamera(-1, 1, 1, -1, 0.01, 10), v = new T.Vector3();
+    for (const q of list) {
+      const own = this.items.filter(x => x.id === q.item.id && x.mesh); let sc = scenes.get(q.item.id);
+      if (!sc) {
+        sc = new T.Scene(); scenes.set(q.item.id, sc); sc.environment = this.scene.environment; sc.environmentIntensity = this.scene.environmentIntensity; const s = sc.userData.sun = new T.DirectionalLight(0xffffff, 1.6); sc.add(s, s.target);
+        for (const x of own) { const g = new T.Group(), m = material(x.color, x.mat), l = new T.LineBasicMaterial({ color: 0x15181c }); g.matrixAutoUpdate = false; g.matrix.copy(x.m); g.add(new T.Mesh(x.d.g, m), new T.LineSegments(x.d.eg, l)); sc.add(g); done.push(m, l); }
+      }
+      const n = q.n, up = Math.abs(n.z) > 0.9 ? new T.Vector3(0, 1, 0) : new T.Vector3(0, 0, 1), X = new T.Vector3().crossVectors(up, n).normalize(), Y = new T.Vector3().crossVectors(n, X);
+      const span = pts => { const b = [Infinity, -Infinity, Infinity, -Infinity]; for (const p of pts) { const a = p.dot(X), c = p.dot(Y); b[0] = Math.min(b[0], a); b[1] = Math.max(b[1], a); b[2] = Math.min(b[2], c); b[3] = Math.max(b[3], c); } return { x: (b[0] + b[1]) / 2, y: (b[2] + b[3]) / 2, s: Math.max((b[1] - b[0]) / 2 * h / w, (b[3] - b[2]) / 2, 0.05) }; };
+      const f = q.kind === 'face' ? q.item.d.faces[q.i] : q.item.d.edges[q.i], pts = [], pos = q.kind === 'face' ? q.item.d.g.attributes.position : q.item.d.eg.attributes.position, I = q.kind === 'face' && q.item.d.g.index;
+      for (let j = 0, m = q.kind === 'face' ? f.n : f.segs * 2; j < m; j++) { const a = (q.kind === 'face' ? f.o : f.o * 2) + j; pts.push(new T.Vector3().fromBufferAttribute(pos, I ? I.getX(a) : a).applyMatrix4(q.item.m)); }
+      const body = []; for (const x of own) if (x.d.bbox) for (let j = 0; j < 8; j++) body.push(new T.Vector3(x.d.bbox[j & 1][0], x.d.bbox[j >> 1 & 1][1], x.d.bbox[j >> 2][2]).applyMatrix4(x.m));
+      const a = span(pts), b = span(body), whole = b.s <= a.s * 3.5, c = whole ? b : a, s = (whole ? b.s : a.s * 3.5) * 1.1, top = q.point.dot(n), depth = Math.max(...body.map(p => top - p.dot(n)), 1);
+      // 鏡頭就在該面外側一點點，前面擋住的部分不會畫出來
+      Object.assign(cam, { left: -s * w / h, right: s * w / h, top: s, bottom: -s, near: 1 - Math.max(0.02, s * 0.01), far: depth * 1.5 + 2 }); cam.up.copy(up); cam.position.copy(X).multiplyScalar(c.x).addScaledVector(Y, c.y).addScaledVector(n, top + 1); cam.lookAt(v.copy(cam.position).sub(n)); cam.updateProjectionMatrix(); cam.updateMatrixWorld(true);
+      const sun = sc.userData.sun; sun.position.copy(cam.position).addScaledVector(X, -0.6).addScaledVector(Y, 0.8).addScaledVector(n, 1.5); sun.target.position.copy(cam.position).sub(n); sun.target.updateMatrixWorld();
+      const tint = this.subMesh({ ...q.item, g: { matrix: q.item.m } }, q.kind, q.i, 0xff8a1f, q.kind === 'face' ? 0.72 : 1, 6); if (tint.material) { if (tint.material.resolution) tint.material.resolution.set(w * k, h * k); tint.material.clippingPlanes = null; done.push(tint.material); } sc.add(tint);
+      R.render(sc, cam); sc.remove(tint); const o = document.createElement('canvas'); o.width = w * k; o.height = h * k; o.getContext('2d').drawImage(R.domElement, 0, 0, w * k, h * k); out.push(o);
+    }
+    done.forEach(m => m.dispose()); R.setPixelRatio(pr); this.resize(); this.render(); return out;
+  }
   /** 不動目前畫面，另外替一組零件拍縮圖，並依實際佔比拉近 */
   async shotOf(items, w = 480, h = 320) {
     const ms = await Promise.all(items.map(i => getMesh(i.h))), sc = new T.Scene(), box = new T.Box3(), pts = [], mats = [];

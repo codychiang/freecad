@@ -10,6 +10,7 @@ import { Adjust, freeSpot, translate, autoDialog, glueToggle, mates, suggest } f
 import { Joints, relatedOf, jointsOf, unjoin, copyJoints } from './joints.js';
 import { Grab } from './grab.js';
 import { Assembly } from './assembly.js';
+import { FaceCards, faceName } from './faces.js';
 import { openLibrary, catalog, partSpec, partFields } from './library.js';
 import * as wiz from './wizards.js';
 import * as gd from './guides.js';
@@ -31,7 +32,7 @@ const vp = new Viewport($('#view'), {
   dbl: hit => { if (!hit || session) return; const n = node(hit.item.id); if (n?.type === 'sketch') editSketch(n.id); else if (n?.type === 'group') selectChild(n, hit); },
   context: (hit, e) => {
     if (session || measuring) { throughMenu(e); return; } if (hit && !selIds().includes(hit.item.id)) select([{ id: hit.item.id }]); nodeMenu({ x: e.clientX, y: e.clientY }); },
-  hover: hit => { $('#st-main').textContent = hit ? describe(hit) : idle(); },
+  hover: hit => { faces?.over(hit); $('#st-main').textContent = hit ? describe(hit) : idle(); },
   gizmoEnd: p => gizmoEnd(p),
   gizmoStart: () => { const ids = movable(); if (gz === 'translate' && ids.length) adjust.begin(ids, adjust.own(ids), vp.last || { clientX: 0, clientY: 0 }, () => vp.gizmo.dragging && gizmoMove(vp.proxy)); },
   gizmoMove: p => gizmoMove(p),
@@ -40,7 +41,7 @@ const vp = new Viewport($('#view'), {
   boxDone: (ids, e) => { if (ids) select(boxed(ids, e).map(id => ({ id }))); else mark(); $('#st-main').textContent = ids && S.sel.length ? `已選取 ${S.sel.length} 個零件` : idle(); },
   camera: cam => { showRoll(); checks?.place(); const m = new T.Matrix4().makeRotationFromQuaternion(cam.quaternion.clone().invert()).elements; $('#cube').style.transform = `matrix3d(${m[0]},${-m[1]},${m[2]},0,${m[4]},${-m[5]},${m[6]},0,${m[8]},${-m[9]},${m[10]},0,0,0,0,1)`; },
 });
-let checks = null, grab = null;
+let faces = null, checks = null, grab = null;
 const mo = new Motion(vp, $('#motion-box'), { rootOf, before: () => { asm.set('asm', true); if (session) endSession(); stopMeasure(); setGz(null); }, changed: () => syncTools() });
 const asm = new Assembly(vp, $('#mode-tabs'), $('#mode-box'), { res: () => S.res, tower: () => p3cOn() && asm.bed[0] === 256, refresh: () => withProgress('正在排列列印零件', refreshView), export: () => exportDlg(), make: (q, on) => {
   const src = node(q.src), th = src.type === 'part' && partSpec(src.p.part)?.params.some(f => f.key === 'thread');
@@ -142,17 +143,13 @@ function startSession(o) {
 /** 列出游標下前後重疊的面，不必轉視角 */
 function throughMenu(e) {
   const at = vp.pick, list = vp.through(e); if (!list.length) return;
-  const name = q => {
-    const f = infoOf(q); if (q.kind !== 'face') return descInfo(q.kind, f); if (f.t === 'CYLINDER') return `${q.hole ? '孔' : '圓柱面'} Ø${fmt(f.r * 2, 2)}`; if (f.t !== 'PLANE') return NAMES[f.t] || '曲面';
-    const d = new T.Vector3(...f.d).transformDirection(q.item.g.matrixWorld).toArray(), i = d.findIndex(v => Math.abs(v) > 0.99); return i < 0 ? '斜面' : [['左面', '右面'], ['前面', '後面'], ['下面', '上面']][i][+(d[i] > 0)];
-  };
-  menu({ x: e.clientX, y: e.clientY }, list.map(q => ({ label: `${node(q.item.id)?.name ?? ''}：${name(q)}`, over: () => vp.hover(q, true), run: () => { vp.hover(null); if (vp.pick === at && (session || measuring)) onClick(q, e); } })));
+  menu({ x: e.clientX, y: e.clientY }, list.map(q => ({ label: `${node(q.item.id)?.name ?? ''}：${faceName(q)}`, over: () => vp.hover(q, true), run: () => { vp.hover(null); if (vp.pick === at && (session || measuring)) onClick(q, e); } })));
 }
 function hint() {
   const el = $('#hint'); if (!session) { el.replaceChildren(); return; }
   el.replaceChildren(h('span', {}, session.hint + (session.multi ? `（已選 ${session.marks.filter(Boolean).length}）` : '')), h('span', { class: 'thru' }, 'Tab 或右鍵：選被擋住的面'), ...(session.extra || []), h('button', { class: 'btn sm' + (session.multi ? ' pri' : ''), onclick: () => endSession() }, session.multi ? '完成' : '取消'));
 }
-function endSession(silent) { if (!session) return; const d = session.done; session = null; vp.pick = null; hint(); if (!silent) rebuild(0); d?.(); renderProps(); }
+function endSession(silent) { if (!session) return; const d = session.done; session = null; vp.pick = null; faces.close(); hint(); if (!silent) rebuild(0); d?.(); renderProps(); }
 const makeRef = hit => apiJson('ref', { doc: doc4(), id: hit.item.id, k: hit.item.k, kind: hit.kind, i: hit.i });
 
 /** 為節點欄位點選面/邊 */
@@ -233,7 +230,7 @@ const cmd = {
   wizard() { wiz.openWizardHub(wizCtx); },
   measure() { if (measuring) { stopMeasure(); return; } toAsm(); endSession(); select([]); setGz(null); measuring = { picks: [] }; measureHint('【量測 1/2】點選第一個面、邊或圓孔查看尺寸，再點第二個目標計算最短距離、圓心距與夾角'); syncTools(); },
   section() { const b = $('#section-box'); b.hidden = !b.hidden; if (!b.hidden && !b.children.length) buildSection(); applySection(); syncTools(); },
-  attach() { const n = one(); if (!n || n.type === 'sketch' || consumed().has(n.id)) { toast('請先選取要移動的頂層零件，再點「貼附」'); return; } startSession({ kind: 'any', hint: `將「${n.name}」貼附到：點「平面」可貼平對齊，點「圓孔邊緣」可自動同心對齊！`, onPick: hit => { const t = infoOf(hit).t; if (hit.item.id === n.id) return toast('請點選其他物件'); if (t !== 'PLANE' && t !== 'CIRCLE') return toast('請點選平面或圓形邊'); endSession(true); attachPart(n, hit); } }); vp.pick = {}; },
+  attach() { const n = one(); if (!n || n.type === 'sketch' || consumed().has(n.id)) { toast('請先選取要移動的頂層零件，再點「貼附」'); return; } startSession({ kind: 'any', hint: `將「${n.name}」貼附到：點「平面」可貼平對齊，點「圓孔邊緣」可自動同心對齊！`, onPick: hit => { const t = infoOf(hit).t; if (hit.item.id === n.id) return toast('請點選其他物件'); if (t !== 'PLANE' && t !== 'CIRCLE') return toast('請點選平面或圓形邊'); const own = faces.mine; endSession(true); attachPart(n, hit, own); } }); vp.pick = {}; faces.open(n.id); },
   join: () => { checks.join(); }, check: () => checks.toggle(),
   auto: () => autoAssemble(), glue: () => glueToggle(selIds(), (a, b) => checks.mate({ id: a }, { id: b }, null, false), id => { select([{ id }]); setGz('translate'); }),
   import: () => $('#file-import').click(), move: () => setGz(gz === 'translate' ? null : 'translate'), rotate: () => setGz(gz === 'rotate' ? null : 'rotate'),
@@ -241,13 +238,13 @@ const cmd = {
 const r3 = v => { const r = Math.round(v * 1e4) / 1e4; return Object.is(r, -0) ? 0 : r; };
 function placeOf(m) { const p = new T.Vector3(), q = new T.Quaternion(), s = new T.Vector3(); m.decompose(p, q, s); const e = new T.Euler().setFromQuaternion(q, 'XYZ'); return { pos: p.toArray().map(r3), rot: [e.x, e.y, e.z].map(v => r3(v * 180 / Math.PI)) }; }
 /** 由伺服器算出貼附的擺法：保留目前方向，會穿進去才改。keep：目前位置沒問題就不動 */
-const fitTo = (id, b, view, keep = false) => apiJson('joints/attach', { doc: { params: S.doc.params, nodes: S.doc.nodes, layers: S.doc.layers }, id, b, view, keep });
+const fitTo = (id, b, view, keep = false, face) => apiJson('joints/attach', { doc: { params: S.doc.params, nodes: S.doc.nodes, layers: S.doc.layers }, id, b, view, keep, face });
 const stillIn = (n, r) => r.clash && toast(`「${n.name}」放在這裡仍會重疊 ${fmt(r.clash)} mm³，請換一個位置或調整尺寸`, 'err');
 const eyeFrom = (info, m) => vp.cam.position.clone().sub(new T.Vector3(...info.c).applyMatrix4(m)).toArray();
-async function attachPart(n, hit) {
+async function attachPart(n, hit, own) {
   const doc = S.doc, sig = JSON.stringify(doc.nodes);
   try {
-    const r = await fitTo(n.id, { id: hit.item.id, k: hit.item.k, kind: hit.kind, i: hit.i }, eyeFrom(infoOf(hit), hit.item.m)); if (S.doc !== doc || JSON.stringify(doc.nodes) !== sig) return;
+    const r = await fitTo(n.id, { id: hit.item.id, k: hit.item.k, kind: hit.kind, i: hit.i }, hit.n?.toArray() || eyeFrom(infoOf(hit), hit.item.m), false, own && { k: own.item.k, i: own.i }); if (S.doc !== doc || JSON.stringify(doc.nodes) !== sig) return;
     adjust.drop(n.id, mat4(r.m).multiply(adjust.loc(n.id))); select([{ id: n.id }]); setGz('translate'); stillIn(n, r);
   } catch (e) { toast(e.message, 'err'); }
 }
@@ -293,8 +290,9 @@ async function measurePick(hit) {
 }
 const adjust = new Adjust({ vp, placeOf, renderProps: () => renderProps(), gizmo: () => asm.mode === 'asm' && !session && gz, picked: movable, sync: () => { updateGizmo(); syncTools(); }, box: h('div') }); $('#dock').append(adjust.box);
 const autoAssemble = () => { if (!roots().some(n => n.type !== 'sketch')) { toast('請先放入齒輪等零件，再按「自動組裝」'); return; } toAsm(); endSession(true); stopMeasure(); setGz(null); autoDialog(selIds().map(rootOf).filter((v, i, a) => a.indexOf(v) === i), { vp, play: () => mo.playing || mo.toggle() }); };
+faces = new FaceCards({ vp, box: h('div'), pick: hit => session?.onPick(hit) }); $('#dock').append(faces.box);
 checks = new Joints({ vp, adjust, bed: () => asm.bed.slice(0, 2), hint: $('#hint'), sync: () => syncTools(), hidden: () => asm.mode !== 'asm' || !$('#motion-box').hidden && (mo.playing || mo.t > 0) || !!session || !!measuring || sk.active || !!grab?.on,
-  start: o => { select([]); startSession({ kind: 'any', ...o }); vp.pick = {}; }, stop: () => endSession(true), step: (m, t) => { if (!session) return; session.marks = m ? [m] : []; session.hint = t; hint(); mark(); } });
+  start: o => { select([]); startSession({ kind: 'any', ...o }); vp.pick = {}; }, stop: () => endSession(true), step: (m, t) => { if (!session) return; session.marks = m ? [m] : []; session.hint = t; hint(); mark(); if (m) faces.open(m.id, false); else faces.close(); } });
 $('#stage').insertBefore(checks.layer, $('#cube-wrap')); $('#dock').append(checks.panel); $('#stage').append(h('div', { id: 'sel-chip', role: 'status' }));
 grab = new Grab({ vp, adjust, hint: $('#hint'), ids: () => { const q = session?.marks[0]; if (!S.sel.length && q?.whole) select([{ id: q.id }]); return [...new Set(selIds().filter(i => node(i)?.type !== 'sketch').map(rootOf))]; }, pick: id => select([{ id }]), before: () => { toAsm(); endSession(true); stopMeasure(); checks.closeBar?.(); vp.setGizmo(null); }, moving: v => { $('#stage').classList.toggle('grabbing', v); checks.place(); if (v) $('#sel-chip').replaceChildren(); }, after: () => { updateGizmo(); mark(); checks.place(); } });
 const sec = { ax: 'y', t: 0.5, flip: false };

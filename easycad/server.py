@@ -168,7 +168,7 @@ def joints_mate(body: dict):
 @app.post("/api/joints/attach")
 def joints_attach(body: dict):
     with LOCK:
-        return joints.attach(body["doc"], body["id"], body["b"], body.get("view"), bool(body.get("keep")))
+        return joints.attach(body["doc"], body["id"], body["b"], body.get("view"), bool(body.get("keep")), body.get("face"))
 
 
 @app.post("/api/joints/apart")

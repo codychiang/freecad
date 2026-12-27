@@ -744,9 +744,10 @@ def clash(P, a, b):
     return sum(w for p in its for q in its if p.root == a and q.root == b and (w := volume(p, q)) > (.2 * min(p.vol, q.vol) if {p.cat, q.cat} & THREAD else .5))
 
 
-def attach(doc, a, b, view=None, keep=False):
+def attach(doc, a, b, view=None, keep=False, face=None):
     """把零件 a（id）貼到點選的平面或圓邊 b。保留 a 目前的方向，只轉到能貼合為止；會穿進去時改用其他擺法。
-    view 為面向使用者的方向；keep 表示目前的位置沒有穿入就不動。回傳 {m: 世界變換, text, clash}"""
+    view 為面向使用者的方向；keep 表示目前的位置沒有穿入就不動。
+    face 為指定 a 要用哪一面 {k, i}，這時會轉到那一面貼合。回傳 {m: 世界變換, text, clash}"""
     P = Planner(doc, None, {})
     P.scan()
     if a == b["id"] or any(i not in P.ev.vals for i in (a, b["id"])):
@@ -784,9 +785,17 @@ def attach(doc, a, b, view=None, keep=False):
         c = (W.min(0) + W.max(0)) / 2
         w = p - c
         return turn(R, w - n * (w @ n) + n * (p @ n - (W @ n).min()))
+    def by_face():  # 指定的面朝向目標、中心對中心
+        q = _ref(P, {"id": a, "kind": "face", **face})[1]
+        if q["t"] != "plane":
+            raise FeatureError("要貼上去的面必須是平面")
+        R = turn_to(M[:3, :3] @ q["d"], -n)
+        return turn(R, p - R @ (M[:3, :3] @ q["p"] + M[:3, 3]))
     side = n if abs(z @ n) < .5 or z @ n > 0 else -n  # 已經上下翻過的就維持翻過的方向
     seats = [lambda: seat(side), lambda: seat(-side)]
     todo = ([lambda: np.eye(4)] if keep else []) + (seats[:1] + [fit, outside] if f["t"] == "plane" and screw else [fit, outside] if f["t"] == "plane" else seats + [fit, outside] if screw else [fit] + seats + [outside])
+    if face:
+        todo = [by_face]
     best = None
     for g in todo:
         try:

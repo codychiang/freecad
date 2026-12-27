@@ -573,6 +573,17 @@ def test_joints_solve():
     d["joints"][2]["off"][0][0] += 4; assert joints.solve(d, ["A"])["conflicts"]
 
 
+def test_joints_attach_face():
+    """貼附時指定要用哪一面：那一面朝向目標、中心對中心，不穿入"""
+    from easycad import joints
+    for n in ((0, 0, 1), (0, 0, -1), (1, 0, 0), (0, -1, 0)):
+        for to in ((0, 0, 1), (0, 1, 0)):
+            d = {"params": [], "nodes": [box("A", 60, 50, 20), box("B", 10, 14, 6, (90, 0, 0))]}; p = joints.Planner(d, None, {})
+            i = lambda q, v: next(k for k, f in enumerate(p.ev.parts(q)[0][1].faces()) if np.allclose([*f.normal_at()], v, atol=1e-6))
+            r = joints.attach(d, "B", {"id": "A", "k": 0, "kind": "face", "i": i("A", to)}, face={"k": 0, "i": i("B", n)}); D = np.array(r["m"]).reshape(4, 4).T
+            assert not r["clash"] and np.allclose(D[:3, :3] @ n, [-v for v in to], atol=1e-6), (n, to, r)
+
+
 def test_joints_hold():
     """單獨微調：另一件不動、接合記住新位置；一起微調的兩件彼此不變"""
     from easycad import automate, joints

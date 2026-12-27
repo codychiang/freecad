@@ -26,6 +26,9 @@ export function unjoin(id) { const own = new Set(jointsOf(id).map(j => j.id)); i
 /** 複製時一併複製兩端都在內的接合。map：舊 id → 新 id */
 export const copyJoints = (js, map) => (js || []).filter(j => map[j.a] && map[j.b]).map(j => ({ ...JSON.parse(JSON.stringify(j)), id: 'j' + Math.random().toString(36).slice(2, 9), a: map[j.a], b: map[j.b] }));
 
+/** 接合提示列的方向按鈕：用零件移動前的擺法拍正對該面的縮圖 */
+const faceImg = (vp, id, f) => { const item = vp.items.find(q => q.id === id && q.k === f.k && q.mesh), d = item?.d.faces[f.i]; if (!d) return null; return { item, kind: 'face', i: f.i, n: new T.Vector3(...d.d).transformDirection(item.m), point: new T.Vector3(...d.c).applyMatrix4(item.m) }; };
+
 export class Joints {
   /** ctx: {vp, adjust, bed(), hidden(), start(session), stop(), hint, sync()} */
   constructor(ctx) {
@@ -158,8 +161,10 @@ export class Joints {
     const chk = (l, v, fn) => h('label', { class: 'chk' }, h('input', { type: 'checkbox', checked: v, onchange: e => { fn(e.target.checked); go(); } }), l);
     // 換貼合面：方向以零件移動前的擺法為準
     const show = f => { const x = f && this.vp.items.find(q => q.id === a.id && q.k === f.k); this.vp.hover(x ? { item: x, kind: 'face', i: f.i } : null, true); };
+    let pics = {};
     const sides = r => {
-      const use = q => { a = q; go(); }, on = f => f && f.k === r.a.k && f.i === r.a.i, b1 = (t, q, f, cur, tip) => h('button', { class: 'btn sm' + (cur ? ' on' : ''), title: tip, 'aria-pressed': String(!!cur), onclick: () => use(q), onpointerenter: () => show(f), onpointerleave: () => show(null) }, t);
+      const need = r.kind === 'face' ? Object.entries(r.sides).filter(([t]) => !(t in pics)).map(([t, f]) => [t, faceImg(this.vp, a.id, f)]).filter(q => q[1]) : []; if (need.length) this.vp.faceShots(need.map(q => q[1]), 56, 42).forEach((c, i) => { pics[need[i][0]] = c; });
+      const use = q => { a = q; go(); }, on = f => f && f.k === r.a.k && f.i === r.a.i, b1 = (t, q, f, cur, tip) => h('button', { class: 'btn sm' + (cur ? ' on' : ''), title: tip, 'aria-label': t, 'aria-pressed': String(!!cur), onclick: () => use(q), onpointerenter: () => show(f), onpointerleave: () => show(null) }, pics[t], t);
       const mine = picked?.kind === 'face' && this.vp.items.find(q => q.id === a.id && q.k === picked.k)?.d.faces[picked.i]?.t === 'PLANE';
       return r.kind === 'face' && h('span', { class: 'sides', role: 'group', 'aria-label': '貼合面' }, h('span', { class: 'nl' }, `「${node(a.id).name}」的貼合面`), b1('自動', auto, null, a.i === undefined && !a.side, '由程式選面向對方的那一面'), ['上', '下', '左', '右', '前', '後'].filter(t => r.sides[t]).map(t => b1(t, { id: a.id, side: t }, r.sides[t], on(r.sides[t]), `改用${t}面（以移動前的擺法為準）`)), mine && b1('點到的面', picked, picked, a === picked, '改用第一次點到的那一面'));
     };
