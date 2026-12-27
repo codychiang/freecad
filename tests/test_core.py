@@ -536,6 +536,29 @@ def test_joints_auto():
     d = two(A, box("B", 10, 14, 5, (50, 5, 10))); assert joints.apart(d, ["A", "B"]); e = jmate(d, X("B"), X("A")); assert np.allclose(jpos(e, "B"), [35, 5, 10], atol=1e-6) and not joints.apart(e, ["A", "B"])
 
 
+def test_joints_attach():
+    """貼附：保留轉好的方向、不穿入、有孔時螺絲坐進孔口"""
+    from easycad import joints
+    A = box("A", 60, 60, 20); scr = lambda rot=(0, 0, 0): N("S", "part", {"part": "shcs", "size": "M5", "L": 20}, pos=[90, 0, 0], rot=list(rot))
+    def go(ns, i, b, **k):
+        d = {"params": [], "nodes": ns}; r = joints.attach(d, i, b(d), **k); e = jput(d, {"moves": [{"id": i, "m": r["m"]}]}); p = joints.Planner(e, None, {}); p.eval(); return e, r, joints.world(p, i)[:3, :3], joints.world(p, i)[:3, 3]
+    top = lambda d: pick(d, "A", side(1))
+    for r in ((0, 0, 0), (180, 0, 0), (0, 180, 0), (0, 0, 30)):  # 平面：方向不變，也不穿入
+        d0 = {"params": [], "nodes": [A, scr(r)]}; p = joints.Planner(d0, None, {}); p.eval(); R0 = joints.world(p, "S")[:3, :3]; e, q, R, t = go([A, scr(r)], "S", top); assert not q["clash"] and np.allclose(R, R0, atol=1e-6), (r, q); assert np.allclose(t[:2], 0, atol=1e-3)
+        d0 = {"params": [], "nodes": [A, box("B", 10, 14, 5, (90, 0, 0))]}; d0["nodes"][1]["rot"] = list(r); p = joints.Planner(d0, None, {}); p.eval(); R0 = joints.world(p, "B")[:3, :3]; e, q, R, t = go(d0["nodes"], "B", top); assert not q["clash"] and np.allclose(R, R0, atol=1e-6), r
+    H = [box("b", 60, 60, 20), N("c", "cylinder", {"d": 5.5, "h": 60}, pos=[10, 0, -20]), N("A", "cut", ins=["b", "c"])]
+    def rim(d): s = joints.Planner(d, None, {}).ev.parts("A")[0][1]; return {"id": "A", "k": 0, "kind": "edge", "i": next(k for k, x in enumerate(s.edges()) if x.geom_type.name == "CIRCLE" and near(x.arc_center.Z, 20))}
+    e, q, R, t = go(H + [scr()], "S", rim, view=(1, -1, 1)); assert not q["clash"] and np.allclose(t, [10, 0, 20], atol=1e-6) and near(R[2, 2], 1), (q, t)
+    e, q, R, t = go(H + [scr((0, 90, 0))], "S", rim, view=(1, -1, 1)); assert not q["clash"] and np.allclose(t, [10, 0, 20], atol=1e-6) and near(R[2, 2], 1)
+    two = [N("A", "part", {"part": "shcs", "size": "M8", "L": 30}), scr()]  # 螺絲頭上沒有合適的孔：整支放在外面
+    for k in (0, 1):
+        def ring(d): s = joints.Planner(d, None, {}).ev.parts("A")[0][1]; z = s.bounding_box().max.Z; return {"id": "A", "k": 0, "kind": "edge", "i": max((x.arc_center.Z, x.radius, i) for i, x in enumerate(s.edges()) if x.geom_type.name == "CIRCLE")[2]} if k else {"id": "A", "k": 0, "kind": "face", "i": next(i for i, x in enumerate(s.faces()) if x.geom_type.name == "PLANE" and near(x.normal_at().Z, 1) and near(x.center().Z, z))}
+        e, q, R, t = go(two, "S", ring, view=(1, -1, 1)); assert not q["clash"] and near(abs(R[2, 2]), 1), (k, q)
+    e, q, R, t = go([A, {**scr(), "pos": [0, 0, 20]}], "S", top, keep=True); assert not q["same"] and not q["clash"]
+    e, q, R, t = go([A, box("B", 10, 10, 5, (20, 0, 20))], "B", top, keep=True); assert q["same"]
+    e, q, R, t = go([A, N("O", "sphere", {"d": 20}, pos=[90, 0, 0])], "O", top); assert not q["clash"] and near(t[2], 30)
+
+
 def test_joints_solve():
     """自動組裝後移動齒輪：軸件、底座孔與底板跟著；矛盾的接合要回報"""
     from easycad import automate, joints

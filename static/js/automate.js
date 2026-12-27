@@ -78,7 +78,7 @@ export class Adjust {
   shift(list, locs) {
     for (const [i, D] of list) {
       const n = node(i), l = locs ? locs[i] : this.loc(i); if (!n || !l) continue; const a = this.placeOf(D.clone().multiply(l)), o = this.placeOf(l);
-      for (const k of ['pos', 'rot']) n[k] = a[k].map((v, j) => Math.abs(v - o[k][j]) < 2e-4 ? n[k]?.[j] ?? v : r4(v));
+      for (const k of ['pos', 'rot']) n[k] = a[k].map((v, j) => { const e = Math.abs(v - o[k][j]); return Math.min(e, k === 'rot' ? Math.abs(e - 360) : e); }).map((e, j) => e < 2e-4 ? n[k]?.[j] ?? a[k][j] : r4(a[k][j]));
       moveMotion(n.motion, D);
     }
   }

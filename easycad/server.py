@@ -165,6 +165,12 @@ def joints_mate(body: dict):
         return joints.mate(body["doc"], body["a"], body["b"], body.get("opts"))
 
 
+@app.post("/api/joints/attach")
+def joints_attach(body: dict):
+    with LOCK:
+        return joints.attach(body["doc"], body["id"], body["b"], body.get("view"), bool(body.get("keep")))
+
+
 @app.post("/api/joints/apart")
 def joints_apart(body: dict):
     with LOCK:

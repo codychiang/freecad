@@ -57,6 +57,15 @@ S.extraShow = () => [...(session?.show || []), ...selIds().filter(i => consumed(
 let known = { doc: null, ids: new Set() }, placed = null;
 async function placeNew() {
   const doc = S.doc, was = known, ids = new Set(doc.nodes.map(n => n.id)), solid = roots().filter(n => n.type !== 'sketch');
+  if (S.aim) { // 剛貼到點選的面或圓邊：會穿進去才換擺法
+    const { b, view } = S.aim, n = was.doc === doc && solid.find(q => !was.ids.has(q.id)); if (n && !S.res.nodes[n.id]) return false;
+    S.aim = null;
+    if (n) {
+      known = { doc, ids }; const sig = JSON.stringify(doc.nodes); let r; try { r = await fitTo(n.id, b, view, true); } catch { return false; }
+      if (r.same || S.doc !== doc || JSON.stringify(doc.nodes) !== sig) return false;
+      amend(() => adjust.shift([[n.id, mat4(r.m)]])); renderProps(); stillIn(n, r); return true;
+    }
+  }
   if (was.doc !== doc || !(S.fit || S.fresh)) { known = { doc, ids }; S.fresh = null; return false; }
   const add = solid.filter(n => S.fresh ? S.fresh.includes(n.id) : [...subtree(n.id)].every(i => !was.ids.has(i))), rest = solid.filter(n => !add.includes(n) && isVisible(n));
   if (add.some(n => !S.res.nodes[n.id])) return false; // 還沒重建完
@@ -216,14 +225,26 @@ const cmd = {
   wizard() { wiz.openWizardHub(wizCtx); },
   measure() { if (measuring) { stopMeasure(); return; } toAsm(); endSession(); select([]); setGz(null); measuring = { picks: [] }; measureHint('【量測 1/2】點選第一個面、邊或圓孔查看尺寸，再點第二個目標計算最短距離、圓心距與夾角'); syncTools(); },
   section() { const b = $('#section-box'); b.hidden = !b.hidden; if (!b.hidden && !b.children.length) buildSection(); applySection(); syncTools(); },
-  attach() { const n = one(); if (!n || n.type === 'sketch' || consumed().has(n.id)) { toast('請先選取要移動的頂層零件，再點「貼附」'); return; } startSession({ kind: 'any', hint: `將「${n.name}」貼附到：點「平面」可貼平對齊，點「圓孔邊緣」可自動同心對齊！`, onPick: hit => { const t = infoOf(hit).t; if (hit.item.id === n.id) return toast('請點選其他物件'); if (t !== 'PLANE' && t !== 'CIRCLE') return toast('請點選平面或圓形邊'); const a = attachTo({ info: infoOf(hit), m: hit.item.m, kind: hit.kind }); endSession(true); const M = new T.Matrix4().compose(new T.Vector3(...a.pos), new T.Quaternion().setFromEuler(new T.Euler(...a.rot.map(v => v * Math.PI / 180), 'XYZ')), new T.Vector3(1, 1, 1)); adjust.drop(n.id, M, false); } }); vp.pick = {}; },
+  attach() { const n = one(); if (!n || n.type === 'sketch' || consumed().has(n.id)) { toast('請先選取要移動的頂層零件，再點「貼附」'); return; } startSession({ kind: 'any', hint: `將「${n.name}」貼附到：點「平面」可貼平對齊，點「圓孔邊緣」可自動同心對齊！`, onPick: hit => { const t = infoOf(hit).t; if (hit.item.id === n.id) return toast('請點選其他物件'); if (t !== 'PLANE' && t !== 'CIRCLE') return toast('請點選平面或圓形邊'); endSession(true); attachPart(n, hit); } }); vp.pick = {}; },
   join: () => { checks.join(); }, check: () => checks.toggle(),
   auto: () => autoAssemble(), glue: () => glueToggle(selIds(), (a, b) => checks.mate({ id: a }, { id: b }, null, false)),
   import: () => $('#file-import').click(), move: () => setGz(gz === 'translate' ? null : 'translate'), rotate: () => setGz(gz === 'rotate' ? null : 'rotate'),
 };
 const r3 = v => { const r = Math.round(v * 1e4) / 1e4; return Object.is(r, -0) ? 0 : r; };
 function placeOf(m) { const p = new T.Vector3(), q = new T.Quaternion(), s = new T.Vector3(); m.decompose(p, q, s); const e = new T.Euler().setFromQuaternion(q, 'XYZ'); return { pos: p.toArray().map(r3), rot: [e.x, e.y, e.z].map(v => r3(v * 180 / Math.PI)) }; }
+/** 由伺服器算出貼附的擺法：保留目前方向，會穿進去才改。keep：目前位置沒問題就不動 */
+const fitTo = (id, b, view, keep = false) => apiJson('joints/attach', { doc: { params: S.doc.params, nodes: S.doc.nodes, layers: S.doc.layers }, id, b, view, keep });
+const stillIn = (n, r) => r.clash && toast(`「${n.name}」放在這裡仍會重疊 ${fmt(r.clash)} mm³，請換一個位置或調整尺寸`, 'err');
+const eyeFrom = (info, m) => vp.cam.position.clone().sub(new T.Vector3(...info.c).applyMatrix4(m)).toArray();
+async function attachPart(n, hit) {
+  const doc = S.doc, sig = JSON.stringify(doc.nodes);
+  try {
+    const r = await fitTo(n.id, { id: hit.item.id, k: hit.item.k, kind: hit.kind, i: hit.i }, eyeFrom(infoOf(hit), hit.item.m)); if (S.doc !== doc || JSON.stringify(doc.nodes) !== sig) return;
+    adjust.drop(n.id, mat4(r.m).multiply(adjust.loc(n.id)), false); stillIn(n, r);
+  } catch (e) { toast(e.message, 'err'); }
+}
 function attachTo(sub) {
+  const it = vp.items.find(x => x.h === sub.h && x.m.equals(sub.m)); S.aim = it ? { b: { id: it.id, k: it.k, kind: sub.kind, i: sub.i }, view: eyeFrom(sub.info, sub.m) } : null;
   const c = new T.Vector3(...sub.info.c).applyMatrix4(sub.m), n = new T.Vector3(...sub.info.d).transformDirection(sub.m); if (sub.kind === 'edge' && n.dot(vp.cam.position.clone().sub(c)) < 0) n.negate();
   return placeOf(new T.Matrix4().compose(c, new T.Quaternion().setFromUnitVectors(new T.Vector3(0, 0, 1), n), new T.Vector3(1, 1, 1)));
 }

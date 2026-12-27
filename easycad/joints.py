@@ -738,6 +738,74 @@ def options(P, a, b):
     return [(_as(a["id"], _side(fa, -y[1]["n"], -2)), _as(b["id"], y))]
 
 
+def clash(P, a, b):
+    """兩個頂層零件互相穿入的體積；螺絲與孔的少量重疊視為正常"""
+    its = items(P)
+    return sum(w for p in its for q in its if p.root == a and q.root == b and (w := volume(p, q)) > (.2 * min(p.vol, q.vol) if {p.cat, q.cat} & THREAD else .5))
+
+
+def attach(doc, a, b, view=None, keep=False):
+    """把零件 a（id）貼到點選的平面或圓邊 b。保留 a 目前的方向，只轉到能貼合為止；會穿進去時改用其他擺法。
+    view 為面向使用者的方向；keep 表示目前的位置沒有穿入就不動。回傳 {m: 世界變換, text, clash}"""
+    P = Planner(doc, None, {})
+    P.scan()
+    if a == b["id"] or any(i not in P.ev.vals for i in (a, b["id"])):
+        raise FeatureError("請點選另一個零件")
+    M, Mb = (assembly.mat(P.ev.vals[i].loc) for i in (a, b["id"]))
+    _, f = _ref(P, b)
+    p, n = Mb[:3, :3] @ f["p"] + Mb[:3, 3], Mb[:3, :3] @ f["d"]
+    mine = [q for q in items(P) if q.root == a]
+    if not mine:
+        raise FeatureError("只有實體零件才能貼附")
+    if f["t"] == "axis" and (n @ np.array(view, float) if view is not None else 1) < 0:
+        n = -n
+    z, screw = M[:3, 2], any(q.cat in THREAD for q in mine)
+    V = np.vstack([assembly.tri_mesh(q.h, q.local)[0] @ q.M[:3, :3].T + q.M[:3, 3] for q in mine])
+
+    def turn(R, w):
+        D = np.eye(4)
+        D[:3, :3], D[:3, 3] = R, w
+        return D
+
+    def seat(d):  # 零件的原點放在 p，Z 軸轉到 d：螺絲頭坐在孔口、底面貼在平面
+        R = turn_to(z, d)
+        return turn(R, p - R @ M[:3, 3])
+
+    def fit():
+        return np.array(mate(doc, {"id": a}, b, {"center": True} if f["t"] == "plane" else {})["m"]).reshape(4, 4).T
+
+    def outside():  # 整件放在面的外側
+        if f["t"] == "plane":
+            R = np.eye(3)
+        else:
+            i = int(np.argmax(np.abs(M[:3, :3].T @ n)))
+            R = turn_to(M[:3, i] * (1 if M[:3, i] @ n > 0 else -1), n)
+        W = V @ R.T
+        c = (W.min(0) + W.max(0)) / 2
+        w = p - c
+        return turn(R, w - n * (w @ n) + n * (p @ n - (W @ n).min()))
+    side = n if abs(z @ n) < .5 or z @ n > 0 else -n  # 已經上下翻過的就維持翻過的方向
+    seats = [lambda: seat(side), lambda: seat(-side)]
+    todo = ([lambda: np.eye(4)] if keep else []) + (seats[:1] + [fit, outside] if f["t"] == "plane" and screw else [fit, outside] if f["t"] == "plane" else seats + [fit, outside] if screw else [fit] + seats + [outside])
+    best = None
+    for g in todo:
+        try:
+            D = g()
+        except FeatureError:
+            continue
+        P = Planner(doc, None, {})
+        P.apply(a, D)
+        P.eval()
+        v = clash(P, a, b["id"])
+        if best is None or v < best[0] - .5:
+            best = v, D
+        if not v:
+            break
+    if not best:
+        raise FeatureError("這個零件無法貼到這裡，請改點其他面")
+    return {"m": best[1].T.ravel().tolist(), "clash": round(best[0], 1), "same": bool(np.allclose(best[1], np.eye(4), atol=1e-6))}
+
+
 def best_pair(doc, a, b):
     """逐一試裝，取第一組不會互相穿入的；都會穿入時取重疊最少的"""
     P, best, t = Planner(doc, None, {}), None, time.time()
@@ -750,12 +818,7 @@ def best_pair(doc, a, b):
         P = Planner(doc, None, {})
         P.apply(a["id"], np.array(m).reshape(4, 4).T)
         P.eval()
-        its = items(P)
-        v = 0.0
-        for p in its:
-            for q in its:
-                if p.root == a["id"] and q.root == b["id"] and (w := volume(p, q)) > (.2 * min(p.vol, q.vol) if {p.cat, q.cat} & THREAD else .5):
-                    v += w
+        v = clash(P, a["id"], b["id"])
         if best is None or v < best[0]:
             best = v, x, y
         if not v or time.time() - t > 5:

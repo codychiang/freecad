@@ -18,6 +18,7 @@
 | POST | `/api/joints/stop` | `joints_stop` |  |  |
 | POST | `/api/joints/fix` | `joints_fix` | `body: dict` |  |
 | POST | `/api/joints/mate` | `joints_mate` | `body: dict` |  |
+| POST | `/api/joints/attach` | `joints_attach` | `body: dict` |  |
 | POST | `/api/joints/apart` | `joints_apart` | `body: dict` |  |
 | POST | `/api/joints/solve` | `joints_solve` | `body: dict` |  |
 | POST | `/api/print` | `print_layout` | `body: dict` | 列印排版：各零件在列印床上的位置與外購清單。 |
