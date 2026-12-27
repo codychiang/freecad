@@ -573,6 +573,19 @@ def test_joints_solve():
     d["joints"][2]["off"][0][0] += 4; assert joints.solve(d, ["A"])["conflicts"]
 
 
+def test_joints_hold():
+    """單獨微調：另一件不動、接合記住新位置；一起微調的兩件彼此不變"""
+    from easycad import automate, joints
+    d = {"params": [], "nodes": [box("A", 20, 20, 10), box("B", 10, 10, 5, (0, 0, 10)), box("C", 10, 10, 5, (0, 0, 15))]}; p = joints.Planner(d, None, {}); w = lambda i: joints.world(p, i)
+    d["joints"] = [{**joints.link(p, "link", a, b, w(a), w(b)), "id": a + b} for a, b in ("AB", "BC")]; old = copy.deepcopy(d["joints"])
+    d["nodes"][1]["pos"], d["nodes"][1]["rot"] = [3, 0, 12], [0, 0, 30]; plain = joints.solve(copy.deepcopy(d), ["B"]); assert len(plain["moves"]) == 2 and plain["joints"] == old
+    q = joints.solve(d, ["B"], hold=["B"]); assert not q["moves"] and not q["conflicts"] and q["joints"] != old and not joints.solve(d, ["B"])["moves"]
+    d["nodes"][0]["pos"] = [7, 0, 0]; q = joints.solve(d, ["A"]); assert len(q["moves"]) == 2; g = jput(d, q); assert np.allclose(g["nodes"][1]["pos"], [10, 0, 12]) and np.allclose(g["nodes"][2]["pos"], [7, 0, 15]), g["nodes"]
+    keep = copy.deepcopy(g["joints"]); g["nodes"][1]["pos"][0] += 5; g["nodes"][2]["pos"][0] += 5; q = joints.solve(g, ["B", "C"], hold=["B", "C"]); assert not q["moves"] and not q["conflicts"] and q["joints"][1] == keep[1] and q["joints"][0] != keep[0]
+    r = automate.plan({"params": [], "nodes": [gear("A", (0, 0, 0), 16), gear("B", (50, 13, 0), 32)]}); d = {**r["doc"], "joints": r["joints"]}
+    b = next(n for n in d["nodes"] if n["id"] == "B"); b["pos"][0] += 1; assert not joints.solve(d, ["B"], hold=["B"])["moves"]
+
+
 def test_snap_solid():
     """吸附不可插進沒有孔的零件"""
     from easycad import automate, joints

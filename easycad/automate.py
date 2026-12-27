@@ -1228,6 +1228,21 @@ def _world(f, M):
     return cyl, flat
 
 
+def _size(h, shape):
+    """形狀的外框八個角與體積；依形狀雜湊快取，拖曳途中會反覆用到"""
+    if (q := _VOL.hit(("size", h))) is None:
+        b = shape.bounding_box()
+        lo, hi = [*b.min], [*b.max]
+        _VOL.put(("size", h), q := (np.array([[(lo, hi)[k >> j & 1][j] for j in range(3)] for k in range(8)]), shape.volume))
+    return q
+
+
+def _span(h, shape, M):
+    """放在世界位置 M 時的外框 [最小, 最大]"""
+    q = _size(h, shape)[0] @ M[:3, :3].T + M[:3, 3]
+    return q.min(0), q.max(0)
+
+
 def snap(doc, nid, M, r=3.0, skip=(), only=None):
     """把頂層物件 nid 放在世界位置 M（4x4）時，最近的吸附位置：齒輪咬合、軸孔同心、平面貼平。
     回傳 {m, text, with, motion?}；附近沒有可吸附的就回傳 {m: None}。only 指定只和某一件咬合。"""
@@ -1285,8 +1300,8 @@ def snap(doc, nid, M, r=3.0, skip=(), only=None):
         if n["id"] in skip or n["type"] == "sketch":
             continue
         v = ev.vals[n["id"]]
-        b = v.shape.bounding_box()
-        if (np.array([*b.max]) < lo).any() or (np.array([*b.min]) > hi).any():
+        b = _span(v.hash, v.local, assembly.mat(v.loc))
+        if (b[1] < lo).any() or (b[0] > hi).any():
             continue
         rest.append((n["id"], _world(features(v.hash, v.local), assembly.mat(v.loc))))
     from .ai_claude import _loc
@@ -1296,17 +1311,17 @@ def snap(doc, nid, M, r=3.0, skip=(), only=None):
     def through(T, fit):
         """放在這裡會不會插進別的零件（沒有孔可以容納）"""
         a = me.local.moved(_loc(T @ M))
-        b0 = a.bounding_box()
+        b0 = _span(me.hash, me.local, T @ M)
         for i, _ in rest:
             v = ev.vals[i]
-            b = v.shape.bounding_box()
-            if min(min([*b0.max][k], [*b.max][k]) - max([*b0.min][k], [*b.min][k]) for k in range(3)) < .02:
+            b = _span(v.hash, v.local, assembly.mat(v.loc))
+            if (np.minimum(b0[1], b[1]) - np.maximum(b0[0], b[0])).min() < .02:
                 continue
             key = (me.hash, v.hash, (np.linalg.inv(T @ M) @ assembly.mat(v.loc)).round(4).tobytes())
             if (q := _VOL.hit(key)) is None:
                 x = a.intersect(v.shape) or []
                 _VOL.put(key, q := sum(t.volume for t in x) if isinstance(x, (list, tuple)) else x.volume)
-            least = min(me.local.volume, v.local.volume)
+            least = min(_size(me.hash, me.local)[1], _size(v.hash, v.local)[1])
             if q > (max(.5, (.2 if {cat(nid), cat(i)} & screw else .03) * least) if i == fit else .5):  # 真的有孔時，容許螺紋與緊配合的少量重疊
                 return True
         return False

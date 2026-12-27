@@ -114,15 +114,15 @@ export class Joints {
   // ---------- 接合後跟著動 ----------
   async follow(r) {
     const now = {}; for (const n of roots()) { const q = r.nodes[n.id]; if (q?.loc) now[n.id] = [q.loc.map(v => v.toFixed(4)).join(), (q.parts || []).map(p => p.h).join()]; }
-    const was = this.prev; if (!was || was.doc !== S.doc || this.skip || !S.doc.joints?.length) { this.prev = { doc: S.doc, now }; this.skip = false; return; }
+    const was = this.prev; if (!was || was.doc !== S.doc || this.skip || !S.doc.joints?.length) { this.prev = { doc: S.doc, now }; this.skip = false; this.adjust.held.clear(); return; }
     let moved = Object.keys(now).filter(i => was.now[i] && was.now[i][0] !== now[i][0]); if (!moved.length) moved = Object.keys(now).filter(i => was.now[i] && was.now[i][1] && now[i][1] && was.now[i][1] !== now[i][1]);
     if (!moved.length) { this.prev = { doc: S.doc, now }; return; }
-    const my = this.rev, doc = S.doc;
+    const my = this.rev, doc = S.doc, hold = [...this.adjust.held].filter(i => moved.includes(i));
     try {
-      const q = await apiJson('joints/solve', { doc: sendDoc(), moved }); if (my !== this.rev || S.doc !== doc) return; // 期間又改了，下次重建再一起算
-      this.prev = { doc, now }; if (q.moves.length || q.edits.length) { this.skip = true; amend(d => { this.put(q); d.joints = q.joints; }); } else doc.joints = q.joints;
+      const q = await apiJson('joints/solve', { doc: sendDoc(), moved, hold }); if (my !== this.rev || S.doc !== doc) return; // 期間又改了，下次重建再一起算
+      this.adjust.held.clear(); this.prev = { doc, now }; if (q.moves.length || q.edits.length) { this.skip = true; amend(d => { this.put(q); d.joints = q.joints; }); } else doc.joints = q.joints;
       if (q.conflicts.length) toast(`接合互相矛盾：${q.conflicts[0][0]}，和 ${q.conflicts[0][1]} 不能同時成立。請解除其中一個`, 'err');
-    } catch (e) { this.prev = { doc, now }; toast(e.message, 'err'); }
+    } catch (e) { this.adjust.held.clear(); this.prev = { doc, now }; toast(e.message, 'err'); }
   }
 
   // ---------- 點兩下接合 ----------

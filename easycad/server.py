@@ -181,7 +181,7 @@ def joints_apart(body: dict):
 def joints_solve(body: dict):
     joints.JOB[0] += 1
     with LOCK:
-        return joints.solve(body["doc"], body["moved"])
+        return joints.solve(body["doc"], body["moved"], hold=body.get("hold") or ())
 
 
 @app.post("/api/print")

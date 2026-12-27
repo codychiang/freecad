@@ -88,11 +88,11 @@ export class Viewport {
     this.root = new T.Group(); this.hi = new T.Group(); this.ann = new T.Group(); s.add(this.root, this.hi, this.ann);
     this.proxy = new T.Object3D(); s.add(this.proxy);
     const g = this.gizmo = new TransformControls(this.cam, r.domElement); g.setSize(0.85); s.add(g.getHelper()); g.enabled = false; g.getHelper().visible = false;
-    g.addEventListener('dragging-changed', e => { o.enabled = !e.value; if (e.value) this.gz0 = this.proxy.matrixWorld.clone(); else { this.justDragged = true; this.cb.gizmoEnd?.(this.proxy); } });
+    g.addEventListener('dragging-changed', e => { o.enabled = !e.value; if (e.value) { this.gz0 = this.proxy.matrixWorld.clone(); this.cb.gizmoStart?.(); } else { this.justDragged = true; this.cb.gizmoEnd?.(this.proxy); } });
     g.addEventListener('objectChange', () => { this.proxy.updateMatrixWorld(); this.moveLive(); if (g.dragging) this.cb.gizmoMove?.(this.proxy); });
     g.addEventListener('change', () => this.draw());
     new ResizeObserver(() => this.resize()).observe(el);
-    let down = null;
+    let down = null; this.boxInit(r.domElement);
     const c = r.domElement; o.addEventListener('change', () => { this.deep = null; });
     c.addEventListener('pointermove', e => { this.last = e; }); c.addEventListener('pointerleave', () => { this.last = this.deep = null; });
     c.addEventListener('pointerdown', e => { c.focus({ preventScroll: true }); down = [e.clientX, e.clientY, e.button]; this.justDragged = false; });
@@ -103,7 +103,7 @@ export class Viewport {
     c.addEventListener('dblclick', e => this.cb.dbl?.(this.hit(e), e));
     c.addEventListener('contextmenu', e => { e.preventDefault(); if (down && Math.hypot(e.clientX - down[0], e.clientY - down[1]) < 4) this.cb.context?.(this.hit(e), e); });
     let raf = 0;
-    c.addEventListener('pointermove', e => { if (e.buttons || raf) return; raf = requestAnimationFrame(() => { raf = 0; if (!g.dragging) this.hover(this.hit(e)); }); });
+    c.addEventListener('pointermove', e => { if (e.buttons || raf || this.still) return; raf = requestAnimationFrame(() => { raf = 0; if (!g.dragging && !this.still) this.hover(this.hit(e)); }); });
     c.addEventListener('pointerleave', () => this.hover(null));
     // 選取外框：把選取的零件畫成遮罩，再描出整件的輪廓（被擋住的部分也看得到）
     this.outl = []; this.rt = new T.WebGLRenderTarget(1, 1); this.maskScene = new T.Scene(); this.maskScene.matrixWorldAutoUpdate = false;
@@ -257,6 +257,64 @@ export class Viewport {
   hit(e) {
     if (this.deep && Math.hypot(e.clientX - this.deep.x, e.clientY - this.deep.y) <= 4) return this.deep.list[this.deep.n];
     this.deep = null; return this.front(e);
+  }
+  /** 游標下最前面的平面或曲面，略過 skip 這些零件 */
+  under(e, skip) {
+    const h = this.ray(e).intersectObjects(this.items.filter(x => x.mesh && !x.ghost && x.kind !== 'sketch' && !skip.includes(x.id)).map(x => x.mesh), false).find(q => !this.clip || this.clip.distanceToPoint(q.point) >= -1e-6); if (!h) return null;
+    const item = h.object.userData.item; return { item, kind: 'face', i: find(item.d.faces, h.faceIndex * 3, 'n'), point: h.point };
+  }
+
+  // ---------- 圈選 ----------
+  /** Shift＋左鍵拖曳，或 boxing 為真時左鍵拖曳；要搶在轉視角之前處理 */
+  boxInit(c) {
+    this.boxing = false; let raf = 0;
+    const rect = b => ({ x0: Math.min(b.x, b.e.clientX), x1: Math.max(b.x, b.e.clientX), y0: Math.min(b.y, b.e.clientY), y1: Math.max(b.y, b.e.clientY) });
+    c.addEventListener('pointerdown', e => {
+      if (e.button || this.bx || !(e.shiftKey || this.boxing) || !this.cb.canBox?.() || this.gizmo?.enabled && this.gizmo.axis) return;
+      e.stopImmediatePropagation(); e.preventDefault(); c.focus({ preventScroll: true }); c.setPointerCapture(e.pointerId); this.lookId = (this.lookId || 0) + 1;
+      this.bx = { x: e.clientX, y: e.clientY, e, id: e.pointerId, on: false, cache: new Map(), el: null };
+    }, true);
+    c.addEventListener('pointermove', e => {
+      const b = this.bx; if (!b) return; e.stopImmediatePropagation(); b.e = e; if (!b.on && Math.hypot(e.clientX - b.x, e.clientY - b.y) <= 4) return;
+      if (!b.on) { b.on = true; this.hover(null); b.el = document.createElement('div'); b.el.className = 'boxsel'; this.el.append(b.el); }
+      const r = rect(b), o = this.el.getBoundingClientRect(); Object.assign(b.el.style, { left: r.x0 - o.left + 'px', top: r.y0 - o.top + 'px', width: r.x1 - r.x0 + 'px', height: r.y1 - r.y0 + 'px' });
+      if (!raf) raf = requestAnimationFrame(() => { raf = 0; if (this.bx === b) this.cb.boxMove?.(this.inRect(rect(b), b.cache), b.e); });
+    }, true);
+    c.addEventListener('pointerup', e => {
+      const b = this.bx; if (!b || e.button) return; e.stopImmediatePropagation(); b.e = e; this.boxEnd();
+      if (b.on) this.cb.boxDone?.(this.inRect(rect(b), b.cache), e); else this.cb.click?.(this.hit(e), e);
+    }, true);
+    c.addEventListener('pointercancel', () => this.boxCancel(), true); addEventListener('blur', () => this.boxCancel());
+  }
+  boxEnd() { const b = this.bx; this.bx = null; b.el?.remove(); try { this.renderer.domElement.releasePointerCapture(b.id); } catch { /* 已放開 */ } }
+  boxCancel() { if (!this.bx) return false; this.boxEnd(); this.cb.boxDone?.(null); return true; }
+  /** 畫面上的方框碰到的零件（被擋住的也算）。cache 記住同一次拖曳的投影結果 */
+  inRect(r, cache = new Map()) {
+    const o = this.renderer.domElement.getBoundingClientRect(), L = (r.x0 - o.left) / o.width * 2 - 1, R = (r.x1 - o.left) / o.width * 2 - 1, B = 1 - (r.y1 - o.top) / o.height * 2, U = 1 - (r.y0 - o.top) / o.height * 2;
+    // 每個頂點的齊次座標與剖面距離；三角形依序以各邊裁切，還有剩就是碰到
+    const side = [p => p[0] - L * p[3], p => R * p[3] - p[0], p => p[1] - B * p[3], p => U * p[3] - p[1], p => p[3] - 1e-6, p => p[4]], hit = [];
+    const VP = new T.Matrix4().multiplyMatrices(this.cam.projectionMatrix, this.cam.matrixWorldInverse);
+    for (const x of this.items) {
+      if (!x.mesh || x.ghost || x.kind === 'sketch' || hit.includes(x.id)) continue;
+      let q = cache.get(x); if (!q) {
+        const a = x.d.g.attributes.position.array, n = a.length / 3, m = VP.clone().multiply(x.g.matrixWorld).elements, w = x.g.matrixWorld.elements, c = this.clip; q = { v: new Float32Array(n * 5), lo: [Infinity, Infinity], hi: [-Infinity, -Infinity] };
+        for (let i = 0; i < n; i++) {
+          const X = a[i * 3], Y = a[i * 3 + 1], Z = a[i * 3 + 2], k = i * 5; for (let j = 0; j < 4; j++) q.v[k + j] = m[j] * X + m[j + 4] * Y + m[j + 8] * Z + m[j + 12];
+          q.v[k + 4] = c ? c.normal.x * (w[0] * X + w[4] * Y + w[8] * Z + w[12]) + c.normal.y * (w[1] * X + w[5] * Y + w[9] * Z + w[13]) + c.normal.z * (w[2] * X + w[6] * Y + w[10] * Z + w[14]) + c.constant : 1;
+          if (q.v[k + 3] <= 1e-6) { q.lo = [-Infinity, -Infinity]; q.hi = [Infinity, Infinity]; } else for (let j = 0; j < 2; j++) { const s = q.v[k + j] / q.v[k + 3]; if (s < q.lo[j]) q.lo[j] = s; if (s > q.hi[j]) q.hi[j] = s; }
+        }
+        cache.set(x, q);
+      }
+      if (q.lo[0] > R || q.hi[0] < L || q.lo[1] > U || q.hi[1] < B) continue;
+      const v = q.v, I = x.d.g.index?.array, n = I ? I.length : v.length / 5, at = i => { const k = (I ? I[i] : i) * 5; return [v[k], v[k + 1], v[k + 2], v[k + 3], v[k + 4]]; };
+      tri: for (let i = 0; i < n; i += 3) {
+        let P = [at(i), at(i + 1), at(i + 2)];
+        for (const f of side) if (P.every(p => f(p) < 0)) continue tri;
+        for (const f of side) { const N = []; P.forEach((p, k) => { const g = P[(k + 1) % P.length], a = f(p), b = f(g); if (a >= 0) N.push(p); if (a >= 0 !== b >= 0) { const t = a / (a - b); N.push(p.map((s, j) => s + (g[j] - s) * t)); } }); P = N; if (!P.length) continue tri; }
+        hit.push(x.id); break;
+      }
+    }
+    return hit;
   }
   /** 游標下由近到遠的所有面（含背面與被擋住的），或所有邊 */
   through(e) {

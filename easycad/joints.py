@@ -971,12 +971,17 @@ def link(P, kind, a, b, Ma, Mb, refs=()):
     if kind == "hole":
         j["ax"] = r4((Mb[:3, 3] - Ma[:3, 3]) @ Mb[:3, 2])
         return j
-    Rb = Mb[:3, :3]
-    j["rel"], j["refs"], j["off"] = (Rb.T @ Ma[:3, :3]).round(8).tolist(), [list(q) for q in refs], []
+    j["refs"] = [list(q) for q in refs]
+    return j | pin(P, j, Ma, Mb)
+
+
+def pin(P, j, Ma, Mb):
+    """a 相對於 b 的轉向，以及每組貼合處的位移"""
+    Rb, off = Mb[:3, :3], []
     for ra, rb in j["refs"] or [(None, None)]:
-        pa, pb = Ma[:3, :3] @ _local(P, a, ra)[0] + Ma[:3, 3], Rb @ _local(P, b, rb)[0] + Mb[:3, 3]
-        j["off"].append((Rb.T @ (pa - pb)).round(5).tolist())
-    return j
+        pa, pb = Ma[:3, :3] @ _local(P, j["a"], ra)[0] + Ma[:3, 3], Rb @ _local(P, j["b"], rb)[0] + Mb[:3, 3]
+        off.append((Rb.T @ (pa - pb)).round(5).tolist())
+    return {"rel": (Rb.T @ Ma[:3, :3]).round(8).tolist(), "off": off}
 
 
 def target(P, j, Ma, Mb, move_a):
@@ -1031,12 +1036,24 @@ def broken(P, doc):
     return out
 
 
-def solve(doc, moved, only=None):
-    """moved 的零件維持不動，其餘依記住的接合跟上。
+def solve(doc, moved, only=None, hold=()):
+    """moved 的零件維持不動，其餘依記住的接合跟上。hold 是單獨微調的零件：和其他零件的接合改記目前位置，不拉動對方。
     回傳 {moves: [{id, m}], edits: [{id, pos?, p?, ratio?}]（都是增量）, joints, conflicts}"""
     P = Planner(doc, None, {})
     P.scan()
-    js = [q for q in _alive(P, doc) if not only or q[0]["id"] == only]
+    js = []
+    for q in _alive(P, doc):
+        j, ra, rb = q
+        if only and j["id"] != only:
+            continue
+        if (ra in hold) != (rb in hold) and j["kind"] != "hole":
+            if j["kind"] != "mesh":
+                try:
+                    j.update(pin(P, j, world(P, j["a"]), world(P, j["b"])))
+                except FeatureError:
+                    pass  # 找不到原本的面，由組裝檢查提示
+            continue
+        js.append(q)
     D, by, why = {i: np.eye(4) for i in moved if i in P.ev.vals}, {}, []
     glue = {n["id"]: n["glue"] for n in P.doc["nodes"] if n.get("glue") and n["id"] not in P.used}
     held = {glue[i] for i in D if i in glue}
@@ -1060,7 +1077,7 @@ def solve(doc, moved, only=None):
             na, nb = D.get(ra, np.eye(4)) @ Ma, D.get(rb, np.eye(4)) @ Mb
             label = f"「{P.name(ra)}」與「{P.name(rb)}」"
             if j["kind"] == "hole":
-                if r == rb and o not in D and (r in moved or not still(D[r])):
+                if r == rb and o not in D and (rb not in hold or ra in hold) and (r in moved or not still(D[r])):
                     M = Ma.copy()
                     M[:3, 3] = nb[:3, 3] - nb[:3, 2] * j["ax"]
                     M[:3, :3] = nb[:3, :3] @ Mb[:3, :3].T @ Ma[:3, :3]
