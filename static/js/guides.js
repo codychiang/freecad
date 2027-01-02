@@ -155,13 +155,13 @@ export function explainUnavailableTool(id, ctx) {
 // ================= 3. 2D 草圖編輯器即時步驟引導 =================
 const SK_TOOL_TIPS = {
   select: '【選取／拖曳 (V)】點選線或點（按住 Shift 複選）後可套用上方幾何約束；直接拖曳端點可測試自由度，雙擊尺寸數字可改算式。',
-  line: '【連續線 (L)】依序點擊放置折線頂點，點回起點自動封閉成面；按 Esc 或雙擊結束當前折線。',
-  rect: '【矩形 (R)】點擊第一個角點，再點對角點即可畫出自動帶水平／垂直約束的封閉矩形。',
-  crect: '【中心矩形】先點中心點（推薦點原點 0,0），再點角點畫出對稱矩形。',
-  circle: '【圓 (C)】先點圓心，再向外點選決定半徑；畫完按 D 點圓即可標註精確直徑。',
+  line: '【連續線 (L)】點擊起點後可直接敲數字鍵輸入「長度（Tab 切角度）」！點回起點自動封閉；Esc 或雙擊結束折線。',
+  rect: '【矩形 (R)】點第一個角點後，移動滑鼠可直接敲數字鍵輸入「寬（Tab 切高）＋Enter」自動畫出並標好尺寸！',
+  crect: '【中心矩形】先點中心點，移動滑鼠可直接敲數字鍵輸入「寬（Tab 切高）＋Enter」畫出對稱矩形！',
+  circle: '【圓 (C)】先點圓心，移動滑鼠可直接敲數字鍵輸入「直徑 ø ＋Enter」自動畫圓並上尺寸約束！',
   arc: '【三點弧 (A)】依序點擊「起點 → 終點 → 弧上經過點」畫出圓弧。',
   slot: '【長圓孔】依序點擊「左圓心 → 右圓心 → 外擴寬度」一次畫出腰型滑槽孔！',
-  polygon: '【正多邊形】上方可改邊數（如 6＝六角形），先點中心點再點頂點。',
+  polygon: '【正多邊形】上方可改邊數（如 6＝六角形），點中心後可直接敲數字鍵輸入「外接半徑＋Enter」。',
   corner: '【草圖圓角 (F)】上方設定半徑後，直接點擊兩條線相交的「頂點」即可倒出相切圓弧角。',
   dim: '【標註尺寸 (D)】點一條線標長度、點圓標直徑、依序點兩點標距離（可選斜距／水平／垂直）、點兩條斜線標夾角！尺寸支援設計變數算式。',
 };
@@ -350,4 +350,80 @@ export function startTour(ctx) {
   };
   addEventListener('resize', place); addEventListener('keydown', key, true);
   place();
+}
+
+// ================= 8. 右下角不打擾式「下一步建議員（Next-Step Coach）」=================
+let coachFold = false;
+try { coachFold = localStorage.getItem('ecad_coach_fold') === '1'; } catch { /* 忽略 */ }
+
+export function updateCoach(el, ctx) {
+  if (!el) return;
+  if (ctx.hide?.()) { el.hidden = true; return; }
+  const nodes = S.doc.nodes || [];
+  if (!nodes.length) { el.hidden = true; return; } // 空畫布中央已有大歡迎引導卡
+  el.hidden = false;
+
+  const setFold = v => {
+    coachFold = v;
+    try { localStorage.setItem('ecad_coach_fold', v ? '1' : '0'); } catch { /* 忽略 */ }
+    updateCoach(el, ctx);
+  };
+  if (coachFold) {
+    el.className = 'coach fold';
+    el.replaceChildren(h('button', { class: 'coach-pill', title: '展開下一步操作建議', onclick: () => setFold(false) }, '🧭 下一步'));
+    return;
+  }
+
+  const used = new Set(nodes.flatMap(n => n.in || []));
+  const topNodes = nodes.filter(n => !used.has(n.id) && n.visible !== false);
+  const freeSk = topNodes.filter(n => n.type === 'sketch');
+  const solids = topNodes.filter(n => n.type !== 'sketch');
+  const errNode = nodes.find(n => S.res?.nodes?.[n.id]?.error || S.res?.nodes?.[n.id]?.motionError);
+
+  let text = '', acts = [];
+  if (errNode) {
+    text = `⚠️「${errNode.name}」需要調整參數`;
+    acts = [
+      ['查看排錯', () => ctx.select([{ id: errNode.id }])],
+      ctx.canUndo?.() && ['復原', () => ctx.doUndo()],
+    ];
+  } else if (freeSk.length) {
+    const sk0 = freeSk.at(-1);
+    text = `✏️「${sk0.name}」已畫好！下一步長出 3D：`;
+    acts = [
+      ['⬆️ 擠出長厚', () => { ctx.select([{ id: sk0.id }]); ctx.cmd.extrude(); }],
+      solids.length > 0 && ['✂️ 擠出挖孔', () => ctx.extrudeCut?.(sk0.id)],
+      ['🔄 旋轉成形', () => { ctx.select([{ id: sk0.id }]); ctx.cmd.revolve(); }],
+    ];
+  } else if (solids.length === 1) {
+    const s0 = solids[0];
+    const isPrim = ['box', 'cylinder', 'tube', 'cone', 'sphere', 'prism', 'wedge'].includes(s0.type);
+    text = isPrim
+      ? '💡 可直接拉零件外圍標籤改尺寸，或點零件表面畫草圖／鑽孔：'
+      : '💡 單一零件已成形！可加圓角修飾，或切到「列印」預覽排版：';
+    acts = isPrim
+      ? [['🕳️ 鑽孔', () => { ctx.select([{ id: s0.id }]); ctx.cmd.hole(); }], ['✨ 圓角', () => { ctx.select([{ id: s0.id }]); ctx.cmd.fillet(); }], ['🔩 加標準件', () => ctx.cmd.library()]]
+      : [['✨ 圓角', () => { ctx.select([{ id: s0.id }]); ctx.cmd.fillet(); }], ['🖨️ 列印檢視', () => ctx.setMode?.('print')]];
+  } else if (solids.length >= 2 && !(S.doc.joints?.length) && !solids.some(n => n.motion?.kind)) {
+    text = `💡 畫面有 ${solids.length} 個零件：想挖洞、合併或組裝對位？`;
+    acts = [
+      ['✂️ 差集挖洞', () => ctx.cmd.cut()],
+      ['➕ 聯集合併', () => ctx.cmd.fuse()],
+      ['🔗 點兩下接合', () => ctx.cmd.join()],
+    ];
+  } else {
+    text = '✅ 結構就緒！可檢查接合干涉，或切到「列印」看落床排版：';
+    acts = [
+      ['🔍 組裝檢查', () => ctx.cmd.check()],
+      ['🖨️ 列印檢視', () => ctx.setMode?.('print')],
+      ['📤 輸出', () => ctx.exportDlg?.()],
+    ];
+  }
+
+  el.className = 'coach';
+  el.replaceChildren(
+    h('span', { class: 'coach-txt' }, text),
+    h('div', { class: 'coach-acts' }, ...acts.filter(Boolean).map(([l, fn]) => h('button', { class: 'btn sm', onclick: fn }, l))),
+    h('button', { class: 'ib coach-x', title: '收合建議列', 'aria-label': '收合建議列', onclick: () => setFold(true) }, '—'),
+  );
 }

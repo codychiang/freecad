@@ -51,9 +51,10 @@ def _sample(let, exprs, turns, env):
             rows.append(e)
         _TABLE[ek] = rows
     v = np.array([[evaluate(x, e) for x in exprs] for e in _TABLE[ek]], float)
-    v[:, 3] = np.unwrap(v[:, 3], period=360)
+    for col in range(3, v.shape[1]):
+        v[:, col] = np.unwrap(v[:, col], period=360)
     v -= v[0]
-    if np.abs(v[-1, :3]).max() > 1e-3 or abs(math.remainder(v[-1, 3], 360)) > 1e-3:
+    if np.abs(v[-1, :3]).max() > 1e-3 or any(abs(math.remainder(v[-1, col], 360)) > 1e-3 for col in range(3, v.shape[1])):
         raise ExprError(f"第 {turns} 圈沒有回到起點，請調整「幾圈重複」")
     while len(_TABLE) > 400:
         _TABLE.pop(next(iter(_TABLE)))
@@ -76,8 +77,13 @@ def resolve(ev, nid, parts):
     axis = m.get("axis") if m.get("axis") in AXES else "z"
     if kind == "path":
         turns = max(1, min(MAX_TURNS, round(ev.num(m, "turns", 1))))
-        exprs = tuple(str(m.get(k) if m.get(k) not in (None, "") else 0) for k in "xyza")
-        return {"kind": kind, "axis": axis, "c": [ev.num(m, k, 0) for k in ("cx", "cy", "cz")], "turns": turns, "s": _sample(str(m.get("let") or ""), exprs, turns, ev.env)}
+        has2 = m.get("axis2") in AXES and m.get("a2") not in (None, "")
+        cols = ("x", "y", "z", "a", "a2") if has2 else ("x", "y", "z", "a")
+        exprs = tuple(str(m.get(k) if m.get(k) not in (None, "") else 0) for k in cols)
+        out = {"kind": kind, "axis": axis, "c": [ev.num(m, k, 0) for k in ("cx", "cy", "cz")], "turns": turns, "s": _sample(str(m.get("let") or ""), exprs, turns, ev.env)}
+        if has2:
+            out["axis2"] = m["axis2"]
+        return out
     out = {"kind": kind, "axis": axis, "c": [ev.num(m, k, 0) for k in ("cx", "cy", "cz")], "ratio": ev.num(m, "ratio", 1)}
     if kind == "planet":
         out["spin"] = ev.num(m, "spin", 1)
@@ -101,17 +107,19 @@ def pose(m, k, t):
     """零件 k 在主動件 t 圈時的世界變換 4x4；與 static/js/motion.js 的 poseAt 相同。"""
     i = "xyz".index(m["axis"])
 
-    def about(c, turns):
-        a, b, q = (i + 1) % 3, (i + 2) % 3, turns * math.tau
+    def about(c, turns, ax=i):
+        a, b, q = (ax + 1) % 3, (ax + 2) % 3, turns * math.tau
         M = np.eye(4)
         M[a, a] = M[b, b] = math.cos(q)
         M[b, a], M[a, b] = math.sin(q), -math.sin(q)
         M[:3, 3] = np.array(c) - M[:3, :3] @ c
         return M
     if m["kind"] == "path":
-        *d, a = sample_at(m, t)
+        dx, dy, dz, a, *rest = sample_at(m, t)
         M = about(m["c"], a / 360)
-        M[:3, 3] += d
+        if rest and "axis2" in m:
+            M = M @ about(m["c"], rest[0] / 360, "xyz".index(m["axis2"]))
+        M[:3, 3] += (dx, dy, dz)
         return M
     if m["kind"] == "slide":
         M = np.eye(4)

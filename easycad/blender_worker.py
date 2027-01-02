@@ -45,16 +45,24 @@ def animate(bpy, col, obj, mo, turns, empties):
         obj.location = [a - b for a, b in zip(mo["pivot"], mo["c"])]
         spin(obj, axis, mo["spin"] - mo["ratio"], turns)
     elif mo["kind"] == "path":  # 逐格寫入樣本，與 motion.py 的內插一致
+        from mathutils import Euler, Matrix
+        ax2 = "xyz".index(mo["axis2"]) if "axis2" in mo else None
         base, n = tuple(obj.location), TURN * turns
         for f in range(n + 1):
             x = (f / TURN % mo["turns"]) * (len(mo["s"]) - 1) / mo["turns"]
             i = min(int(x), len(mo["s"]) - 2)
-            *d, a = [p + (q - p) * (x - i) for p, q in zip(mo["s"][i], mo["s"][i + 1])]
-            obj.location = [p + q for p, q in zip(base, d)]
-            obj.rotation_euler[axis] = math.radians(a) + math.tau * round((mo["s"][-1][3] - mo["s"][0][3]) / 360) * (f // (TURN * mo["turns"]))
+            dx, dy, dz, a, *rest = [p + (q - p) * (x - i) for p, q in zip(mo["s"][i], mo["s"][i + 1])]
+            obj.location = [p + q for p, q in zip(base, (dx, dy, dz))]
+            ang1 = math.radians(a) + math.tau * round((mo["s"][-1][3] - mo["s"][0][3]) / 360) * (f // (TURN * mo["turns"]))
+            if ax2 is not None and rest:
+                ang2 = math.radians(rest[0]) + math.tau * round((mo["s"][-1][4] - mo["s"][0][4]) / 360) * (f // (TURN * mo["turns"]))
+                obj.rotation_euler = (Matrix.Rotation(ang1, 3, "XYZ"[axis]) @ Matrix.Rotation(ang2, 3, "XYZ"[ax2])).to_euler("XYZ")
+                obj.keyframe_insert("rotation_euler", frame=1 + f)
+            else:
+                obj.rotation_euler[axis] = ang1
+                obj.keyframe_insert("rotation_euler", index=axis, frame=1 + f)
             obj.keyframe_insert("location", frame=1 + f)
-            obj.keyframe_insert("rotation_euler", index=axis, frame=1 + f)
-        obj.location, obj.rotation_euler[axis] = base, 0
+        obj.location, obj.rotation_euler = base, (0, 0, 0)
         for c in fcurves(obj):
             for k in c.keyframe_points:
                 k.interpolation = "LINEAR"

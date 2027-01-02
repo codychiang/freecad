@@ -25,9 +25,9 @@ function handlesFor(n, res) {
   if (n.type === 'box') {
     const l = v('l', 40), w = v('w', 30), hh = v('h', 20);
     return [
-      { key: 'l', label: '長 X', val: l, raw: p.l ?? 40, min: 0.5, pos: [l / 2, w / 2, 0], out: [1, 0.45, -0.15], dir: [1, 0, 0], scale: 1, col: '#ef6461' },
-      { key: 'w', label: '寬 Y', val: w, raw: p.w ?? 30, min: 0.5, pos: [-l / 2, w / 2, 0], out: [-0.45, 1, -0.15], dir: [0, 1, 0], scale: 1, col: '#58b368' },
-      { key: 'h', label: '高 Z', val: hh, raw: p.h ?? 20, min: 0.5, pos: [l / 2, -w / 2, hh], out: [0.85, -0.5, 0.5], dir: [0, 0, 1], scale: 1, col: '#5b8def' },
+      { key: 'l', label: '長 X', val: l, raw: p.l ?? 40, min: 0.5, pos: [0, -w / 2, 0], out: [0, -1, -0.35], dir: [1, 0, 0], scale: 1, col: '#ef6461' },
+      { key: 'w', label: '寬 Y', val: w, raw: p.w ?? 30, min: 0.5, pos: [l / 2, 0, 0], out: [1, 0, -0.35], dir: [0, 1, 0], scale: 1, col: '#58b368' },
+      { key: 'h', label: '高 Z', val: hh, raw: p.h ?? 20, min: 0.5, pos: [l / 2, -w / 2, hh], out: [0.85, -0.45, 0.45], dir: [0, 0, 1], scale: 1, col: '#5b8def' },
     ];
   }
   if (n.type === 'cylinder') {

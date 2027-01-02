@@ -9,7 +9,12 @@ const mod = (a, b) => ((a % b) + b) % b;
 export function poseAt(m, k, t) {
   const ax = AX[m.axis], c = new T.Vector3(...m.c), turn = r => new T.Matrix4().makeRotationAxis(ax, (r * t % 1) * 2 * Math.PI);
   const f = x => (1 - Math.cos(2 * Math.PI * x)) / 2, wave = () => f(m.ratio * t + m.phase) - f(m.phase);
-  if (m.kind === 'path') { const x = mod(t, m.turns) * (m.s.length - 1) / m.turns, i = Math.min(Math.floor(x), m.s.length - 2), [dx, dy, dz, a] = m.s[i].map((v, j) => v + (m.s[i + 1][j] - v) * (x - i)); return new T.Matrix4().makeTranslation(dx, dy, dz).multiply(move(c)).multiply(new T.Matrix4().makeRotationAxis(ax, a * Math.PI / 180)).multiply(move(c, -1)); }
+  if (m.kind === 'path') {
+    const x = mod(t, m.turns) * (m.s.length - 1) / m.turns, i = Math.min(Math.floor(x), m.s.length - 2), [dx, dy, dz, a, a2] = m.s[i].map((v, j) => v + (m.s[i + 1][j] - v) * (x - i));
+    const R = new T.Matrix4().makeTranslation(dx, dy, dz).multiply(move(c)).multiply(new T.Matrix4().makeRotationAxis(ax, a * Math.PI / 180));
+    if (m.axis2 && a2 !== undefined) R.multiply(new T.Matrix4().makeRotationAxis(AX[m.axis2], a2 * Math.PI / 180));
+    return R.multiply(move(c, -1));
+  }
   if (m.kind === 'slide') return move(ax, m.stroke * wave());
   if (m.kind === 'swing') return move(c).multiply(new T.Matrix4().makeRotationAxis(ax, m.angle * Math.PI / 180 * wave())).multiply(move(c, -1));
   if (m.kind === 'rotate') return move(c).multiply(turn(m.ratio)).multiply(move(c, -1));

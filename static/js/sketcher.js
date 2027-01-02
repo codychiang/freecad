@@ -48,8 +48,9 @@ export class Sketcher {
     if (c && k === 'a') { this.sel = this.sk.entities.map(x => ({ t: 'e', id: x.id })); this.refresh(); return true; }
     if (c && k === 's') { toast('請先完成草圖再儲存'); return true; }
     if (c) return false;
-    if (k === 'escape') { if (this.tmp.length) { this.tmp = []; this.chain = null; this.draw(); } else if (this.tool !== 'select') this.setTool('select'); else if (this.sel.length) { this.sel = []; this.refresh(); } return true; }
+    if (k === 'escape') { $('#sk-live-dim')?.remove(); if (this.tmp.length) { this.tmp = []; this.chain = null; this.draw(); } else if (this.tool !== 'select') this.setTool('select'); else if (this.sel.length) { this.sel = []; this.refresh(); } return true; }
     if (k === 'enter') { if (this.tmp.length) { this.tmp = []; this.chain = null; this.draw(); } else this.finish(); return true; }
+    if (!e.altKey && this.tmp.length === 1 && ['line', 'rect', 'crect', 'circle', 'polygon'].includes(this.tool) && /^[0-9.]$/.test(k)) { this.openLiveDim(k); return true; }
     if (k === 'delete' || k === 'backspace') { this.remove(); return true; }
     if (k === 'x') { this.aux(); return true; } if (k === 'g') { this.toggleGrid(); return true; }
     const t = TOOLS.find(q => q[2].toLowerCase() === k); if (t) { this.setTool(t[0]); return true; }
@@ -58,6 +59,7 @@ export class Sketcher {
   }
   toggleGrid() { this.grid = !this.grid; this.gridB.classList.toggle('on', this.grid); }
   setTool(t) {
+    $('#sk-live-dim')?.remove();
     if (t === 'dim' && this.dimFromSel()) return;
     this.tool = t; this.tmp = []; this.chain = null; if (t !== 'select') this.sel = [];
     for (const [k, b] of Object.entries(this.tb)) b.classList.toggle('on', k === t);
@@ -217,9 +219,160 @@ export class Sketcher {
   }
   rect(i, j) {
     const P = this.sk.points, a = P[i], b = P[j], k = this.pt(b[0], a[1]), l = this.pt(a[0], b[1]), v = [i, k, j, l];
-    v.forEach((p, n) => { const e = this.ent('line', [p, v[(n + 1) % 4]]); this.con(n % 2 ? 'vertical' : 'horizontal', [e.id]); });
+    return v.map((p, n) => { const e = this.ent('line', [p, v[(n + 1) % 4]]); this.con(n % 2 ? 'vertical' : 'horizontal', [e.id]); return e; });
   }
-  done() { this.tmp = []; this.sn = null; this.solve(); }
+  done() { $('#sk-live-dim')?.remove(); this.tmp = []; this.sn = null; this.solve(); }
+
+  /** 繪圖途中直接敲數字鍵：即時彈出尺寸框（支援 Tab 切換寬高／長角，Enter 自動落點並上約束） */
+  openLiveDim(ch) {
+    $('#sk-live-dim')?.remove();
+    if (!this.tmp.length) return;
+    const a = this.tmp[0], t = this.tool, P = this.sk.points;
+    const cur = this.sn?.p || this.mouse || [a.p[0] + 20, a.p[1] + 15];
+    const [sx, sy] = this.s(cur);
+    const dx0 = cur[0] - a.p[0], dy0 = cur[1] - a.p[1], L0 = Math.max(1, D(a.p, cur));
+    const mkInp = (val, aria) => h('input', { type: 'text', value: String(val), 'aria-label': aria });
+    let fields = [];
+    if (t === 'rect' || t === 'crect') {
+      const hDef = Math.max(1, +(Math.abs(dy0) * (t === 'crect' ? 2 : 1)).toFixed(1));
+      fields = [['寬', mkInp(ch, '草圖寬度')], ['高', mkInp(hDef, '草圖高度')]];
+    } else if (t === 'line') {
+      const angDef = Math.round(Math.atan2(dy0, dx0) * 180 / Math.PI);
+      fields = [['長', mkInp(ch, '線段長度')], ['角°', mkInp(angDef, '線段角度')]];
+    } else if (t === 'circle') {
+      fields = [['直徑 ø', mkInp(ch, '圓直徑')]];
+    } else if (t === 'polygon') {
+      fields = [['半徑 R', mkInp(ch, '多邊形外接半徑')]];
+    } else return;
+
+    const evalV = raw => {
+      const s = String(raw).trim();
+      if (!s) return null;
+      if (!isNaN(+s)) return { num: +s, expr: +(+s).toFixed(3) };
+      const hit = S.doc.params?.find(p => p.name === s);
+      if (hit && !isNaN(+S.res?.params?.[s])) return { num: +S.res.params[s], expr: s };
+      return null;
+    };
+    let closed = false;
+    const close = () => { if (closed) return; closed = true; box.remove(); this.cv.focus(); };
+    const commitDim = () => {
+      if (closed) return;
+      if (t === 'rect' || t === 'crect') {
+        const wv = evalV(fields[0][1].value), hv = evalV(fields[1][1].value);
+        if (!wv || !hv || wv.num <= 0 || hv.num <= 0) { toast('請輸入大於 0 的寬與高（或設計變數名）', 'err'); return; }
+        closed = true; box.remove();
+        this.mark();
+        let edges;
+        if (t === 'rect') {
+          const sgX = dx0 < -1e-6 ? -1 : 1, sgY = dy0 < -1e-6 ? -1 : 1;
+          const i = this.take(a), j = this.pt(a.p[0] + sgX * wv.num, a.p[1] + sgY * hv.num);
+          edges = this.rect(i, j);
+        } else {
+          const o = this.take(a), hw = wv.num / 2, hh = hv.num / 2;
+          const i = this.pt(a.p[0] - hw, a.p[1] - hh), j = this.pt(a.p[0] + hw, a.p[1] + hh);
+          edges = this.rect(i, j);
+          const x = this.ent('line', [i, j], { aux: true });
+          this.con('midpoint', [o, x.id]);
+          if (!this.sk.entities.some(e => e.p.includes(o))) this.ent('circle', [o], { r: Math.min(hw, hh) * 0.1, aux: true });
+        }
+        this.con('length', [edges[0].id], wv.expr);
+        this.con('length', [edges[1].id], hv.expr);
+        this.cv.focus();
+        this.done();
+      } else if (t === 'circle') {
+        const dv = evalV(fields[0][1].value);
+        if (!dv || dv.num <= 0) { toast('請輸入大於 0 的直徑', 'err'); return; }
+        closed = true; box.remove();
+        this.mark();
+        const e = this.ent('circle', [this.take(a)], { r: dv.num / 2 });
+        this.con('diameter', [e.id], dv.expr);
+        this.cv.focus();
+        this.done();
+      } else if (t === 'polygon') {
+        const rv = evalV(fields[0][1].value);
+        if (!rv || rv.num <= 0) { toast('請輸入大於 0 的半徑', 'err'); return; }
+        closed = true; box.remove();
+        this.mark();
+        const N = Math.max(3, Math.min(60, Math.round(this.sides))), t0 = Math.atan2(dy0, dx0) || 0;
+        const o = this.take(a), k = this.ent('circle', [o], { r: rv.num, aux: true });
+        const v = [...Array(N)].map((_, idx) => this.pt(a.p[0] + rv.num * Math.cos(t0 + 2 * Math.PI * idx / N), a.p[1] + rv.num * Math.sin(t0 + 2 * Math.PI * idx / N)));
+        const l = v.map((p, idx) => this.ent('line', [p, v[(idx + 1) % N]]));
+        v.forEach(p => this.con('point_on', [p, k.id]));
+        l.slice(1).forEach(x => this.con('equal', [l[0].id, x.id]));
+        this.con('radius', [k.id], rv.expr);
+        this.cv.focus();
+        this.done();
+      } else if (t === 'line') {
+        const lv = evalV(fields[0][1].value), av = +fields[1][1].value;
+        if (!lv || lv.num <= 0 || !Number.isFinite(av)) { toast('請輸入有效的線段長度與角度', 'err'); return; }
+        closed = true; box.remove();
+        const rad = av * Math.PI / 180;
+        const nx = +(a.p[0] + lv.num * Math.cos(rad)).toFixed(6), ny = +(a.p[1] + lv.num * Math.sin(rad)).toFixed(6);
+        this.mark();
+        const i = this.chain?.id && P[this.chain.id] ? this.chain.id : this.take(a);
+        const snEnd = this.snap([nx, ny]);
+        const j = (snEnd.id && snEnd.id !== i && D(snEnd.p, [nx, ny]) < 1e-3) ? snEnd.id : this.pt(nx, ny);
+        const e = this.ent('line', [i, j]);
+        const mod180 = ((av % 180) + 180) % 180;
+        if (Math.abs(mod180) < 1e-4) this.con('horizontal', [e.id]);
+        else if (Math.abs(mod180 - 90) < 1e-4) this.con('vertical', [e.id]);
+        this.con('length', [e.id], lv.expr);
+        const isClosed = this.sk.entities.filter(x => x !== e && x.p.includes(j)).length > 0;
+        this.chain = isClosed ? null : { id: j };
+        this.tmp = isClosed ? [] : [{ p: [...P[j]], id: j }];
+        this.cv.focus();
+        this.solve();
+      }
+    };
+
+    fields.forEach(([, inp], idx) => {
+      inp.addEventListener('pointerdown', ev => ev.stopPropagation());
+      inp.addEventListener('focus', () => { if (idx > 0) inp.select(); });
+      inp.addEventListener('keydown', ev => {
+        ev.stopPropagation();
+        if (ev.key === 'Enter') { ev.preventDefault(); commitDim(); }
+        else if (ev.key === 'Escape') { ev.preventDefault(); close(); }
+        else if (ev.key === 'Tab' && fields.length > 1) {
+          ev.preventDefault();
+          const next = fields[(idx + 1) % fields.length][1];
+          next.focus();
+          next.select();
+        }
+      });
+    });
+
+    const box = h('div', {
+      id: 'sk-live-dim',
+      style: {
+        left: Math.max(16, Math.min(this.W - 230, sx)) + 'px',
+        top: Math.max(46, Math.min(this.H - 36, sy)) + 'px',
+      },
+      onpointerdown: ev => ev.stopPropagation(),
+    }, ...fields.map(([lab, inp]) => h('label', {}, lab, inp)));
+    this.wrap.append(box);
+    const first = fields[0][1];
+    first.focus();
+    first.setSelectionRange(ch.length, ch.length);
+  }
+
+  /** 一鍵自動焊接／補線封閉開放端點 */
+  async autoCloseContour() {
+    let ops = this.open_();
+    if (ops.length < 2) { toast('目前草圖輪廓已經封閉！', 'ok'); return; }
+    this.mark();
+    const P = this.sk.points, snapTol = Math.max(2.5, 16 / this.v.s);
+    for (let step = 0; step < 16 && (ops = this.open_()).length >= 2; step++) {
+      const a = ops[0];
+      let best = ops[1], bd = D(P[a], P[best]);
+      for (const q of ops.slice(2)) { const d = D(P[a], P[q]); if (d < bd) { bd = d; best = q; } }
+      const direct = this.sk.entities.some(e => e.type === 'line' && !e.aux && e.p.includes(a) && e.p.includes(best));
+      if (!direct && bd <= snapTol) this.merge(a, best);
+      else this.ent('line', [a, best]);
+    }
+    this.clean();
+    await this.solve();
+    toast('已自動封閉開放端點，現在可直接完成草圖並擠出！', 'ok');
+  }
   corner(pid) {
     const P = this.sk.points, ls = this.sk.entities.filter(e => e.type === 'line' && !e.aux && e.p.includes(pid)); if (ls.length !== 2) { toast('圓角需要剛好兩條直線的交點'); return; }
     const o = P[pid], dir = ls.map(l => { const q = P[l.p.find(x => x !== pid)], L = D(q, o); return { u: [(q[0] - o[0]) / L, (q[1] - o[1]) / L], L }; }), ang = Math.acos(Math.max(-1, Math.min(1, dir[0].u[0] * dir[1].u[0] + dir[0].u[1] * dir[1].u[1]))), r = this.rad, d = r / Math.tan(ang / 2);
@@ -275,9 +428,14 @@ export class Sketcher {
   // --- 繪圖 ---
   refresh() { for (const [t] of CONS) this.cb[t].disabled = !this.can(t); this.auxB.disabled = !this.parts().e.length; this.stat(); this.draw(); }
   stat() {
-    const o = this.open_().length, i = this.info, n = this.sk.entities.length, H = { select: '點選多個圖元後套用約束；拖曳可調整形狀；雙擊尺寸可修改', line: '點擊放置端點，Esc 或雙擊結束', rect: '點擊兩個對角', crect: '點擊中心，再點角點', circle: '點擊圓心，再決定半徑', arc: '點擊起點、終點、弧上一點', slot: '點擊兩端圓心，再決定寬度', polygon: '點擊中心，再點頂點', corner: '點選兩直線的交點', dim: '點選線、圓，或依序點選兩個點' }[this.tool];
+    const o = this.open_().length, i = this.info, n = this.sk.entities.length, H = { select: '點選多個圖元後套用約束；拖曳可調整形狀；雙擊尺寸可修改', line: '點擊放置端點（可直接敲數字定長度），Esc 或雙擊結束', rect: '點擊兩個對角（點第 1 點後可直接打寬 Tab 高）', crect: '點擊中心再點角點（可直接打寬 Tab 高）', circle: '點擊圓心再決定半徑（可直接打直徑）', arc: '點擊起點、終點、弧上一點', slot: '點擊兩端圓心，再決定寬度', polygon: '點擊中心再點頂點（可直接打半徑）', corner: '點選兩直線的交點', dim: '點選線、圓，或依序點選兩個點' }[this.tool];
     this.infoEl.innerHTML = n ? `${i.ok === false ? '<b class="bad">約束衝突</b>' : i.dof === 0 ? '<b class="ok">完全約束</b>' : `自由度 ${i.dof ?? '–'}`}　${o ? `<b class="bad">${o} 個開放端點</b>` : '<b class="ok">輪廓封閉</b>'}　${H}` : H;
-    if (this.guideEl) this.guideEl.textContent = sketchLiveGuide(this.tool, this.sel, this.sk.entities);
+    if (this.guideEl) {
+      this.guideEl.replaceChildren(...[
+        h('span', {}, sketchLiveGuide(this.tool, this.sel, this.sk.entities)),
+        o >= 2 && h('button', { class: 'btn sm pri', onclick: () => this.autoCloseContour() }, `🔗 自動封閉缺口（${o} 點）`),
+      ].filter(Boolean));
+    }
   }
   path(e) {
     const g = this.g, P = this.sk.points; g.beginPath();
